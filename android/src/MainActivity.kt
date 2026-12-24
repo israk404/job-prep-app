@@ -1,0 +1,274 @@
+package com.israk.jobprep
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.view.View
+import android.view.WindowManager
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.israk.jobprep.core.Reading
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.InputStream
+import java.util.concurrent.Executors
+
+private const val HOME = "https://jobprep.local/"
+
+class MainActivity : Activity() {
+    private val app get() = application as App
+    private val workers = Executors.newFixedThreadPool(4)
+    private lateinit var web: WebView
+    private var chosen: ValueCallback<Array<Uri>>? = null
+    private var photo: Uri? = null
+    private var waiting: Int? = null          // the screen request that waits for a system window
+    private var ready = false
+    private val trouble = StringBuilder()
+
+    private companion object { const val PICK = 1; const val SHOOT = 2; const val FOLDER = 3; const val COPY = 4 }
+
+    override fun onCreate(state: Bundle?) {
+        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        setTheme(if (night) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
+        super.onCreate(state)
+        val ground = Color.parseColor(if (night) "#171219" else "#fbf6f9")
+        window.statusBarColor = ground
+        window.navigationBarColor = Color.parseColor(if (night) "#221b25" else "#ffffff")
+        // 0x10 = dark buttons on a light navigation bar (Android 8).
+        window.decorView.systemUiVisibility = if (night) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or 0x10
+        web = WebView(this)
+        web.setBackgroundColor(ground)
+        setContentView(web)
+        web.settings.apply {
+            javaScriptEnabled = true
+            allowFileAccess = false
+            allowContentAccess = true
+            cacheMode = WebSettings.LOAD_NO_CACHE
+            textZoom = (100 * resources.configuration.fontScale).toInt().coerceIn(85, 150)
+        }
+        web.addJavascriptInterface(Bridge(), "Phone")
+        web.setWebViewClient(Pages())
+        web.setWebChromeClient(Chrome())
+        web.loadUrl(HOME + "index.html")
+        app.lastCrash()?.let { report("Job Prep closed by itself last time", it) }
+        web.postDelayed({ if (!ready && !isFinishing) report("The screens did not open", "Android System WebView: ${webViewVersion()}\n$trouble") }, 15_000)
+        receive(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receive(intent) }
+
+    override fun onDestroy() { web.destroy(); workers.shutdown(); super.onDestroy() }
+
+    @Deprecated("Still the way back works on Android 14 for this kind of app")
+    override fun onBackPressed() = web.evaluateJavascript("window.phoneBack ? phoneBack() : false") { if (it != "true") finish() }
+
+    private fun webViewVersion(): String = listOf("com.google.android.webview", "com.android.chrome", "com.android.webview").firstNotNullOfOrNull { p ->
+        try { packageManager.getPackageInfo(p, 0).versionName } catch (e: PackageManager.NameNotFoundException) { null }
+    } ?: "unknown"
+
+    private fun report(title: String, text: String) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(text)
+            .setPositiveButton("Copy") { _, _ -> (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip = ClipData.newPlainText("Job Prep", "$title\n$text") }
+            .setNegativeButton("Close", null).show()
+    }
+
+    // ---- talking with the screens ----
+
+    private fun answer(id: Int, json: String) = runOnUiThread { if (!isDestroyed) web.evaluateJavascript("phoneAnswer($id,$json)", null) }
+    private fun ok(id: Int, value: JsonElement) = answer(id, buildJsonObject { put("ok", value) }.toString())
+    private fun failed(id: Int, why: String) = answer(id, buildJsonObject { put("error", JsonPrimitive(why)) }.toString())
+
+    private inner class Bridge {
+        @JavascriptInterface fun call(id: Int, name: String, args: String) {
+            if (name == "start") runOnUiThread { askForNotices() }
+            workers.execute { answer(id, app.api.answer(name, args)) }
+        }
+
+        @JavascriptInterface fun device(id: Int, name: String, args: String) = runOnUiThread {
+            try {
+                when (name) {
+                    "version" -> { ready = true; ok(id, JsonPrimitive(packageManager.getPackageInfo(packageName, 0).versionName)) }
+                    "awake" -> { if (args.contains("true")) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); ok(id, JsonNull) }
+                    "folder" -> ok(id, JsonPrimitive(app.folder?.let(ChosenFolder::title)))
+                    "inbox" -> { ready = true; ok(id, JsonArray(app.inbox.list().sorted().map { JsonPrimitive(it) })) }
+                    "inboxClear" -> { app.inbox.list().forEach(app.inbox::delete); ok(id, JsonNull) }
+                    "pickFolder" -> window(id, FOLDER, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
+                    "saveCopy" -> workers.execute {
+                        try {
+                            if (app.api.store.setting("lastBackup") == null || app.api.keeper.newest() == null) app.api.keeper.save()
+                            val title = app.api.keeper.newest()!!.first
+                            runOnUiThread { window(id, COPY, Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip").putExtra(Intent.EXTRA_TITLE, title)) }
+                        } catch (e: Exception) { failed(id, e.message ?: "The copy could not be made.") }
+                    }
+                    else -> failed(id, "Unknown request: $name")
+                }
+            } catch (e: Exception) { failed(id, e.message ?: "This did not work.") }
+        }
+    }
+
+    private fun window(id: Int, code: Int, intent: Intent) {
+        waiting?.let { ok(it, JsonNull) }
+        waiting = id
+        try { startActivityForResult(intent, code) } catch (e: ActivityNotFoundException) { waiting = null; failed(id, "This phone has no app for that.") }
+    }
+
+    private fun askForNotices() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED && !app.settings.getBoolean("askedNotices", false)) {
+            app.settings.edit().putBoolean("askedNotices", true).apply()
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 9)
+        }
+    }
+
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code, result, data)
+        val good = result == RESULT_OK
+        when (code) {
+            PICK -> {
+                val many = data?.clipData
+                val uris = if (!good) null else if (many != null) Array(many.itemCount) { many.getItemAt(it).uri } else data?.data?.let { arrayOf(it) }
+                chosen?.onReceiveValue(uris); chosen = null
+            }
+            SHOOT -> {
+                val p = photo; photo = null
+                if (!good && p != null) try { contentResolver.delete(p, null, null) } catch (e: Exception) { }
+                chosen?.onReceiveValue(if (good && p != null) arrayOf(p) else null); chosen = null
+            }
+            FOLDER, COPY -> {
+                val id = waiting ?: return
+                waiting = null
+                val uri = data?.data
+                if (!good || uri == null) return ok(id, JsonNull)
+                workers.execute {
+                    try {
+                        if (code == FOLDER) {
+                            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                            app.folder = uri
+                            if (app.api.store.setting("lastBackup") != null) app.api.keeper.save()?.let { return@execute failed(id, it) }
+                        } else {
+                            val bytes = app.api.keeper.newest()!!.second
+                            (contentResolver.openOutputStream(uri) ?: throw IllegalStateException("The place you chose does not accept files.")).use { it.write(bytes) }
+                        }
+                        ok(id, JsonPrimitive(true))
+                    } catch (e: Exception) { failed(id, e.message ?: "This did not work.") }
+                }
+            }
+        }
+    }
+
+    // ---- files shared from other apps ----
+
+    private fun receive(intent: Intent?) {
+        val uris: List<Uri> = when (intent?.action) {
+            Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            else -> return
+        }
+        intent.action = Intent.ACTION_MAIN    // so the same files are not taken twice
+        workers.execute {
+            uris.forEachIndexed { i, u ->
+                try {
+                    val bytes = contentResolver.openInputStream(u)?.use { it.readBytes() } ?: return@forEachIndexed
+                    val pdf = contentResolver.getType(u) == "application/pdf"
+                    app.inbox.write("%02d ".format(i + 1) + name(u).ifEmpty { if (pdf) "shared.pdf" else "shared.jpg" }, bytes)
+                } catch (e: Exception) { trouble.append("Shared file: ").append(e.message).append('\n') }
+            }
+            runOnUiThread { if (ready) web.evaluateJavascript("window.phoneShared && phoneShared()", null) }
+        }
+    }
+
+    private fun name(u: Uri): String {
+        val c = try { contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null) } catch (e: Exception) { null } ?: return ""
+        return try { if (c.moveToFirst()) c.getString(0).orEmpty().replace(Regex("[/\\\\:*?\"<>|]"), " ") else "" } finally { c.close() }
+    }
+
+    // ---- the web view ----
+
+    private inner class Pages : WebViewClient() {
+        private val types = mapOf("html" to "text/html", "js" to "text/javascript", "mjs" to "text/javascript", "css" to "text/css", "wasm" to "application/wasm", "woff2" to "font/woff2", "jpg" to "image/jpeg", "jpeg" to "image/jpeg", "png" to "image/png", "webp" to "image/webp", "pdf" to "application/pdf")
+
+        /** Everything the screens load comes from the app itself. Nothing is fetched from the internet here. */
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            val url = request.url
+            if (url.scheme == "blob" || url.scheme == "data") return null
+            val path = url.path.orEmpty().trimStart('/')
+            val body: InputStream? = if (url.host != "jobprep.local") null else try {
+                when {
+                    path.startsWith("pictures/") -> app.pictures.file(path).takeIf(File::isFile)?.inputStream()
+                    path.startsWith("inbox/") -> app.inbox.file(path).takeIf(File::isFile)?.inputStream()
+                    path.contains("..") -> null
+                    else -> assets.open("web/$path")
+                }
+            } catch (e: java.io.IOException) { null }
+            val type = types[path.substringAfterLast('.', "").lowercase()] ?: "application/octet-stream"
+            return if (body == null) WebResourceResponse("text/plain", "utf-8", 404, "Not found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+            else WebResourceResponse(type, if (type.startsWith("text/")) "utf-8" else null, 200, "OK", mapOf("Cache-Control" to "no-store"), body)
+        }
+
+        @Deprecated("Needed for Android 8 to 14 alike")
+        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = !url.startsWith(HOME)
+
+        /** Called by Android 8 and later when the web view runs out of memory. Without this the whole app would close. */
+        @Suppress("unused")
+        fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            chosen = null
+            AlertDialog.Builder(this@MainActivity).setTitle("The screens stopped").setMessage("The phone may have run out of memory. Your questions are safe. Try fewer or smaller files at a time.")
+                .setPositiveButton("Open again") { _, _ -> recreate() }.setCancelable(false).show()
+            return true
+        }
+    }
+
+    private inner class Chrome : WebChromeClient() {
+        override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+            if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR && trouble.length < 3000) trouble.append(m.message()).append(" (").append(m.sourceId()).append(':').append(m.lineNumber()).append(")\n")
+            return false
+        }
+
+        override fun onShowFileChooser(view: WebView, done: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+            chosen?.onReceiveValue(null)
+            chosen = done
+            val intent: Intent; val code: Int
+            if (params.isCaptureEnabled && Build.VERSION.SDK_INT >= 29) {
+                val v = ContentValues()
+                v.put(MediaStore.Images.Media.DISPLAY_NAME, "JobPrep_${System.currentTimeMillis()}.jpg"); v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg"); v.put("relative_path", "Pictures/Job Prep")
+                photo = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)
+                intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, photo).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION); code = SHOOT
+            } else {
+                val wanted = params.acceptTypes.flatMap { it.split(",") }.map { it.trim() }.filter { it.contains('/') }
+                intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                // JSON and backup files are often stored without a proper type, so any file may be picked for those.
+                val pictures = wanted.any { it.startsWith("image/") }
+                intent.type = if (pictures && wanted.size == 1) wanted[0] else "*/*"
+                if (pictures && wanted.size > 1) intent.putExtra(Intent.EXTRA_MIME_TYPES, wanted.toTypedArray())
+                code = PICK
+            }
+            return try { startActivityForResult(intent, code); true } catch (e: ActivityNotFoundException) { chosen = null; done.onReceiveValue(null); true }
+        }
+    }
+}

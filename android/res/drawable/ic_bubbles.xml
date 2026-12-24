@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Four answer circles of an OMR sheet, one filled in. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M33.5,42a8.5,8.5 0 1,0 17.0,0a8.5,8.5 0 1,0 -17.0,0z" android:strokeColor="#FFFFFF" android:strokeWidth="3.4" android:fillColor="#00FFFFFF" />
+    <path android:pathData="M57.5,42a8.5,8.5 0 1,0 17.0,0a8.5,8.5 0 1,0 -17.0,0z" android:strokeColor="#FFFFFF" android:strokeWidth="3.4" android:fillColor="#FFFFFF" />
+    <path android:pathData="M33.5,66a8.5,8.5 0 1,0 17.0,0a8.5,8.5 0 1,0 -17.0,0z" android:strokeColor="#FFFFFF" android:strokeWidth="3.4" android:fillColor="#00FFFFFF" />
+    <path android:pathData="M57.5,66a8.5,8.5 0 1,0 17.0,0a8.5,8.5 0 1,0 -17.0,0z" android:strokeColor="#FFFFFF" android:strokeWidth="3.4" android:fillColor="#00FFFFFF" />
+</vector>
