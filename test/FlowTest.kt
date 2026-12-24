@@ -67,6 +67,8 @@ class FlowTest {
         return b to f
     }
     private fun Api.readAll() { val ids = ask("plan").at("pages").jsonArray.map { it.at("id").s() }; ask("decide", """{"read":$ids}"""); run() }
+    /** Approves everything as it stands, choosing the first option where no answer is known. */
+    private fun Api.approveAll(): Int { val ids = ask("queue").at("ids").jsonArray.map { it.s() }; ids.forEach { id -> val q = ask("cards", """{"ids":[$id]}""").at("0"); ask("approve", if (q.at("answer") is JsonNull) """{"id":$id,"answer":0}""" else """{"id":$id}""") }; return ids.size }
     private fun Api.run() { ask("start"); job.join() }
 
     private val right = mapOf(river.q to "ক", sum.q to "গ", color.q to "খ")
@@ -81,6 +83,8 @@ class FlowTest {
         reply = { m, p -> normal(m, p, page(listOf(river, sum, color), "Test Officer Exam")) }
         a.importPage(listOf(river, sum, color)); a.readAll()
         assertNull(a.job.progress.message)
+        // Nothing is in the bank before it is approved.
+        assertEquals("0", a.ask("list").at("total").s()); assertEquals(3, a.approveAll())
         val items = a.ask("list").at("items").jsonArray
         assertEquals(setOf("VERIFIED", "AI_ANSWER"), items.map { it.at("status").s() }.toSet())
         val c = items.first { it.at("text").s() == color.q }
@@ -128,10 +132,13 @@ class FlowTest {
         reply = { m, p -> normal(m, p, page(listOf(sum.copy(key = "ক")), "Test Officer Exam")) }
         a.importPage(listOf(sum)); a.readAll()
         assertEquals(3, asked.count { it.second.startsWith("Answer these") })
-        val item = a.ask("review").at("items", "0")
-        assertEquals("The source says ক, but the AI check says গ.", item.at("note").s())
-        a.ask("save", """{"id":${item.at("id").s()},"answer":2}""")
-        assertEquals("0", a.ask("home").at("review").s())
+        val queue = a.ask("queue", """{"filter":"differ"}"""); assertEquals("1", queue.at("counts", "differ").s())
+        val id = queue.at("ids", "0").s(); val item = a.ask("cards", """{"ids":[$id]}""").at("0")
+        assertEquals("The source says ক, but the AI check says গ.", item.at("note").s()); assertEquals(3, item.at("votes").jsonArray.size)
+        val done = a.ask("approve", """{"id":$id,"answer":2}""")
+        assertEquals("0", done.at("left").s()); a.ask("question", """{"id":$id}""").let { assertEquals("2", it.at("answer").s()); assertEquals("VERIFIED", it.at("status").s()) }
+        // Undo brings it back to the desk just as it was.
+        a.ask("undo", """{"token":${done.at("undo").s()}}"""); a.ask("question", """{"id":$id}""").let { assertEquals("0", it.at("answer").s()); assertEquals("NEEDS_REVIEW", it.at("status").s()); assertEquals("0", it.at("review").s()) }
     }
 
     @Test fun workContinuesAfterTheDailyLimit() {
@@ -156,10 +163,10 @@ class FlowTest {
         assertEquals(river.q, a.ask("question", """{"id":1}""").at("text").s())
         // Two readings that the phone's own reading cannot tell apart are left to the person.
         val x = sum.copy(n = 1, q = "রহিমের বয়স কত বছর ছিল সেদিন?"); val y = x.copy(q = "করিমের বয়স কত বছর ছিল সেদিন?")
-        reply = { m, p -> if (p.startsWith("These images")) page(listOf(if (m.contains("gemini")) x else y)) else normal(m, p, "") }
+        reply = { m, p -> if (p.startsWith("These images")) page(listOf(if (m.contains("gemini")) x else y)) else if (p.startsWith("Answer these")) solve(p, right + (x.q to "গ")) else normal(m, p, "") }
         a.importPage(listOf(color), "b.jpg"); a.readAll()
-        assertTrue(a.ask("review").at("items", "0", "twoReadings").s().toBoolean())
-        a.ask("accept", """{"id":2,"second":true}"""); assertEquals(y.q, a.ask("question", """{"id":2}""").at("text").s()); assertEquals("1", a.ask("home").at("unchecked").s())
+        assertEquals(y.q, a.ask("question", """{"id":2}""").at("other", "text").s()); assertEquals("1", a.ask("queue", """{"filter":"differ"}""").at("counts", "differ").s())
+        a.ask("approve", """{"id":2,"text":"${y.q}","answer":0}"""); assertEquals(y.q, a.ask("question", """{"id":2}""").at("text").s())
     }
 
     @Test fun theMonthlyLimitStopsSpending() {
@@ -175,15 +182,16 @@ class FlowTest {
         a.importPage(listOf(river), "one"); a.readAll()
         reply = { m, p -> normal(m, p, page(listOf(sum.copy(n = 31)))) }
         a.importPage(listOf(sum), "two"); a.readAll()
-        val r = a.ask("review"); assertEquals("31", r.at("exams", "0", "first").s())
+        val r = a.ask("unnamed"); assertEquals("31", r.at("exams", "0", "first").s())
         a.ask("nameExam", """{"id":${r.at("exams", "0", "id").s()},"into":${r.at("known", "0", "id").s()}}""")
-        assertEquals("2", a.ask("folders").at("exams", "0", "count").s()); assertEquals(0, a.ask("review").at("exams").jsonArray.size)
+        assertEquals("2", a.ask("folders").at("exams", "0", "count").s()); assertEquals(0, a.ask("unnamed").at("exams").jsonArray.size)
     }
 
     @Test fun backupsComeBackCompleteAndWithoutKeys() {
         val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"secret-key-123"}""")
         reply = { m, p -> normal(m, p, page(listOf(river, sum), "Test Officer Exam")) }
         a.importPage(listOf(river, sum)); a.readAll()
+        a.approveAll(); a.ask("answer", """{"id":1,"chosen":0,"ms":4000}"""); Thread.sleep(1100); a.ask("backupNow")
         val (name, bytes) = a.keeper.newest()!!
         assertTrue(name.endsWith("-2q.zip"))
         java.util.zip.ZipInputStream(ByteArrayInputStream(bytes)).use { z -> while (z.nextEntry != null) assertFalse(z.readBytes().toString(Charsets.UTF_8).contains("secret-key")) }
@@ -193,11 +201,61 @@ class FlowTest {
         // Merging into a phone that has one of the two questions already.
         val c = phone("c"); c.ask("setKey", """{"provider":"openrouter","key":"k"}""")
         reply = { m, p -> normal(m, p, page(listOf(sum, color), "Another Exam")) }
-        c.importPage(listOf(sum, color), "c.jpg"); c.readAll()
+        c.importPage(listOf(sum, color), "c.jpg"); c.readAll(); c.approveAll()
         c.keeper.offer(bytes); c.ask("restore", """{"merge":true}""")
         assertEquals("3", c.ask("home").at("questions").s()); assertEquals("2", c.ask("home").at("exams").s())
         assertEquals("3", c.store.db.count("SELECT COUNT(DISTINCT question_id) FROM seen").toString())
         c.keeper.offer(bytes); c.ask("restore", """{"merge":true}"""); assertEquals("3", c.ask("home").at("questions").s())
+        assertEquals(1, c.store.db.count("SELECT COUNT(*) FROM card")); assertEquals(1, c.store.db.count("SELECT COUNT(*) FROM answer"))
         try { a.keeper.offer(bytes.copyOf(bytes.size / 2)); fail() } catch (e: BadBackup) { }
+    }
+
+    @Test fun rejectedQuestionsStayAwayAndComeBackOnRequest() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        reply = { m, p -> normal(m, p, page(listOf(river, sum), "Test Officer Exam")) }
+        a.importPage(listOf(river, sum)); a.readAll()
+        a.ask("reject", """{"ids":[1]}"""); a.approveAll()
+        assertEquals("1", a.ask("list").at("total").s()); assertEquals("1", a.ask("queue").at("counts", "rejected").s())
+        a.importPage(listOf(river, sum), "again.jpg"); a.readAll()
+        assertEquals("0", a.ask("home").at("review").s()); assertEquals("1", a.ask("list").at("total").s())
+        a.ask("reopen", """{"ids":[1]}"""); assertEquals("1", a.ask("home").at("review").s())
+    }
+
+    @Test fun chosenQuestionsAreCheckedAgain() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        reply = { m, p -> normal(m, p, page(listOf(river, sum), "Test Officer Exam")) }
+        a.importPage(listOf(river, sum)); a.readAll(); asked.clear()
+        // The second reading of the cut-out picture finds another word.
+        val seen = river.q.replace("দীর্ঘতম", "বৃহত্তম")
+        reply = { m, p -> if (p.startsWith("Each of these")) buildJsonObject { putJsonArray("questions") { addJsonObject { put("n", 1); put("q", seen); putJsonArray("o") { river.o.forEach { add(it) } } } } }.toString() else normal(m, p, "") }
+        a.ask("crop", """{"id":1,"data":"$b64"}"""); a.ask("recheck", """{"ids":[1],"answers":true,"reading":true}"""); a.run()
+        assertEquals(1, asked.count { it.second.startsWith("Each of these") }); assertEquals(2, asked.count { it.second.startsWith("Answer these") })
+        a.ask("cards", """{"ids":[1]}""").at("0").let { assertEquals(seen, it.at("other", "text").s()); assertEquals("VERIFIED", it.at("status").s()) }
+        assertFalse(File(dir, "a/pictures/q1.jpg").exists())
+    }
+
+    @Test fun aLongerExplanationIsAskedForOnce() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        reply = { m, p -> if (p.startsWith("A student")) "সহজ ব্যাখ্যা" else normal(m, p, page(listOf(river), "Test Officer Exam")) }
+        a.importPage(listOf(river)); a.readAll(); val before = asked.size
+        repeat(2) { assertEquals("সহজ ব্যাখ্যা", a.ask("more", """{"id":1}""").s()) }
+        assertEquals(before + 1, asked.size)
+    }
+
+    @Test fun testsRunFromStartToResult() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        reply = { m, p -> normal(m, p, page(listOf(river, sum, color), "Test Officer Exam")) }
+        a.importPage(listOf(river, sum, color)); a.readAll(); a.approveAll()
+        val t = a.ask("testModel", """{"count":5,"minutes":3,"negative":"0.5","from":"all","subjects":[]}"""); val id = t.at("id").s()
+        assertEquals(3, t.at("items").jsonArray.size); assertEquals("null", t.at("finished").toString())
+        // One right, one wrong, one left open.
+        fun mark(i: Int, right: Boolean) { val item = t.at("items", "$i"); val r = item.at("right").s().toInt(); a.ask("testMark", """{"id":$id,"position":$i,"chosen":${item.at("order", "${if (right) r else (r + 1) % 4}").s()}}""") }
+        mark(0, true); mark(1, false)
+        assertEquals("the open test is kept", id, a.ask("testOpen").at("id").s())
+        val s = a.ask("testFinish", """{"id":$id}""").at("score")
+        assertEquals(listOf("1", "1", "1", "0.5"), listOf("right", "wrong", "skipped", "marks").map { s.at(it).s() })
+        assertEquals("only the mistake goes into learning", 1, a.store.db.count("SELECT COUNT(*) FROM card"))
+        assertEquals("1", a.ask("testChoices").at("past", "0", "right").s())
+        a.ask("progress"); a.ask("today")
     }
 }

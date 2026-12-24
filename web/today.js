@@ -1,0 +1,56 @@
+// The first screen: what today asks for, drawn like an answer sheet that fills up.
+import { api, device } from './phone.js';
+import { h, btn, act, count, dateOf, say, field, jobCard } from './ui.js';
+import { rowsOf } from './learn.js';
+
+const DAY = ['S', 'M', 'T', 'W', 'T', 'F', 'S'], MARK = { KEPT: 'kept', COMPLETE: 'full', SPARE: 'spare', PAUSE: 'paused', MISSED: 'missed', TODAY: 'now', NONE: '' };
+const WORD = { KEPT: 'kept', COMPLETE: 'goal reached', SPARE: 'a spare day was used', PAUSE: 'paused', MISSED: 'missed', TODAY: 'today', NONE: 'before you began' };
+
+export const week = t => h('div.week', t.week.map(d => h('span' + (d.mark ? '.' + (MARK[d.mark] || 'none') : ''), { role: 'img', 'aria-label': `${dateOf(d.day).toLocaleDateString('en', { weekday: 'long', timeZone: 'UTC' })}: ${WORD[d.mark]}` }, h('i', DAY[dateOf(d.day).getUTCDay()]))));
+
+export async function today(go) {
+  const [t, s] = await Promise.all([api('today'), api('settings')]);
+  const redo = () => go(true), top = h('div.row.top', h('h1', greeting(t)), h('div.row', btn(gear(), () => location.hash = 'settings', 'plain icon', { 'aria-label': 'Settings' })));
+  if (!t.questions && !t.job.running && !t.undecided) return [top, first(t)];
+  const learnLeft = t.left > 0, deskLeft = t.desk.target > t.desk.done, testLeft = t.test.needed && !t.test.done;
+  const next = learnLeft ? [t.fresh.done + t.old.done ? 'Go on with ten questions' : 'Start with ten questions', 'learn/today'] : testLeft ? [`Take the daily test, ${t.test.size} questions`, 'daily'] : deskLeft ? [`Review ${count(t.desk.target - t.desk.done, 'question')}`, 'review'] : null;
+  const streak = h('section.streak', t.streak ? h('div', h('p.big.num', String(t.streak)), h('p', t.streak === 1 ? 'day in a row' : 'days in a row')) : h('p', { style: 'font-weight:600;font-size:18px;max-width:130px;line-height:1.35' }, 'A new streak starts today'), h('div', week(t), h('p.small.soft', spare(t))));
+  const sheet = h('section.sheet', h('div.row', h('h2', t.complete ? 'Today’s sheet is full' : 'Today’s sheet'), t.minutes > 0 && !t.complete && h('span.soft.num', `about ${t.minutes} min`)), rowsOf(t), !rowsOf(t).some(Boolean) && h('p.soft', t.desk.waiting ? 'Approve questions in Review, then learning can begin.' : 'Nothing is due today.'),
+    next ? btn(next[0], () => location.hash = next[1], 'main wide') : t.approved > 0 && btn('Practise more', () => location.hash = 'learn/more', 'wide'),
+    !t.complete && t.work < t.least && h('p.small.soft.center', `${count(t.least - t.work, 'answer')} keep the day. The rest is for the goal.`));
+  return [top, news(t), t.away >= 3 && t.work < t.least && h('div.note', h('b', 'Good to see you again. '), `After ${count(t.away, 'day')} away today is a short day. Nothing has piled up: the oldest questions wait their turn.`), t.approved > 0 && s.own['start.done'] !== '1' && setup(s, redo), streak, sheet,
+    (t.job.running || t.job.queued || t.job.looks || t.job.unchecked > 0) && jobCard(t.job, redo),
+    h('nav.more', { 'aria-label': 'More ways to learn' }, t.desk.waiting > 0 && line('Review desk', `${t.desk.waiting} waiting`, 'review'), t.approved > 0 && line('Model test', t.model ? 'one is open' : 'choose time and size', 'tests'), t.mistakes > 0 && line('Practise your mistakes', String(t.mistakes), 'learn/mistakes'), t.unnamed > 0 && line('Exams without a name', String(t.unnamed), 'names'), t.undecided > 0 && line('Pages ready to read', String(t.undecided), 'add'), t.failed > 0 && line('Pages the AI could not read', `${t.failed}, try again`, null, act(async () => { await api('retry'); await api('start'); }, redo)))];
+}
+
+const line = (label, side, to, run) => btn([h('span', label), h('span.soft.num', side)], run ?? (() => location.hash = to), 'folder');
+const gear = () => { const s = h('span'); s.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></svg>'; return s; };
+
+function greeting(t) {
+  if (t.exam && t.exam.days >= 0) return t.exam.days === 0 ? `${t.exam.name ?? 'Exam'} is today` : `${count(t.exam.days, 'day')} to ${t.exam.name ?? 'the exam'}`;
+  return 'Today';
+}
+const spare = t => t.pausedUntil ? 'Paused. Your streak waits.' : t.spare === 0 ? `No spare day left. ${count(t.toNextSpare, 'more day')} earn one.` : `${count(t.spare, 'spare day')} ready. A missed day uses one by itself.`;
+const news = t => t.popups > 0 && !t.complete && h('p.small.soft', `Yesterday’s goal was missed, so up to ${count(t.popups, 'pop-up question')} may appear today. Finishing today’s sheet clears them.`);
+
+/** The very first steps, in the order they are needed. */
+function first(t) {
+  const step = (n, title, text, label, to, ok) => h('li' + (ok ? '.ok' : ''), h('b', title), h('p.soft', ok ? 'Done' : text), !ok && btn(label, () => location.hash = to, n === 1 || t.hasKey ? 'main' : ''));
+  return h('section', h('p', 'Turn your question papers into a daily habit.'), h('ol.steps', step(1, 'Add your AI key', 'One free Gemini key is enough to begin.', 'Add key', 'settings', t.hasKey), step(2, 'Add question papers', 'Photos, screenshots or PDFs.', 'Add questions', 'add', false), h('li', h('b', 'Review them'), h('p.soft', 'You approve every question before it is used.')), h('li', h('b', 'Learn a little each day'), h('p.soft', 'Five questions keep the day. The app brings each one back just before you would forget it.'))));
+}
+
+export const SIZE = { light: ['Light', 'about 15 min', { new: 8, cap: 30, test: 5 }], normal: ['Normal', 'about 30 min', { new: 15, cap: 60, test: 10 }], strong: ['Strong', 'about 60 min', { new: 25, cap: 120, test: 15 }] };
+export const sizeOf = g => Object.keys(SIZE).find(k => Object.entries(SIZE[k][2]).every(([n, v]) => g[n] === v));
+
+/** Asked once, when learning can begin. */
+function setup(s, redo) {
+  let size = sizeOf(s.goals) ?? 'normal';
+  const seg = h('div.seg'), draw = () => seg.replaceChildren(...Object.entries(SIZE).map(([k, [a, b]]) => btn([a, h('br'), h('span.small', b)], () => { size = k; draw(); }, '', { 'aria-pressed': String(size === k) }))); draw();
+  const time = h('input', { type: 'time', value: s.usual }), date = h('input', { type: 'date' }), name = h('input', { placeholder: '51st BCS' });
+  return h('section.note', h('h3', 'Make it your daily habit'), h('p.soft', 'You can change all of this later in Settings.'), h('p', { style: 'margin:12px 0 6px' }, 'How much each day?'), seg, field('When do you usually study? I remind you then.', time), h('div.two', field('Next exam, if you know it', name), field('Its date', date)),
+    h('div.actions', btn('Save', act(async () => {
+      for (const [k, v] of Object.entries(SIZE[size][2])) await api('set', { name: 'goal.' + k, value: String(v) });
+      await api('set', { name: 'remind.time', value: time.value }); if (date.value) { await api('set', { name: 'exam.date', value: date.value }); await api('set', { name: 'exam.name', value: name.value }); }
+      await api('set', { name: 'start.done', value: '1' }); await device('askNotices'); say('Saved. See you every day.');
+    }, redo), 'main')));
+}

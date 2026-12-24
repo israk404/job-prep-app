@@ -26,6 +26,8 @@ class App : Application() {
     val inbox by lazy { PhoneFolder(File(cacheDir, "inbox")) }
     val settings by lazy { getSharedPreferences("app", Context.MODE_PRIVATE) }
     private val crash by lazy { File(filesDir, "crash.txt") }
+    /** True while the app itself is on the screen. */
+    @Volatile var inFront = false
 
     var folder: Uri?
         get() = settings.getString("folder", null)?.let(Uri::parse)
@@ -40,6 +42,9 @@ class App : Application() {
         val keeper = Keeper(store, PhoneFolder(File(filesDir, "backups")), { folder?.let { ChosenFolder(this, it) } })
         Api(store, Ai(db, keys, now), keys, pictures, keeper, ::working)
     }
+
+    /** Keeps a problem from the background, so it can be shown when the app is opened next. */
+    fun note(e: Throwable) { try { val w = StringWriter(); e.printStackTrace(PrintWriter(w)); crash.writeText("In the background: " + w.toString().take(6000)) } catch (x: Throwable) { } }
 
     override fun onCreate() {
         super.onCreate()

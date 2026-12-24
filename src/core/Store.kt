@@ -8,7 +8,8 @@ data class Page(val id: Long, val batch: Long, val file: Long, val no: Int, val 
 data class Question(
     val id: Long, val kind: String, val text: String, val options: List<String>, val answer: Int?, val printed: PrintedKey, val status: Status,
     val note: String?, val explanation: String?, val source: String?, val old: String?, val subject: String?, val topic: String?,
-    val picture: Boolean, val doubt: String?, val checked: Boolean, val similarTo: Long?, val pageId: Long?
+    val picture: Boolean, val doubt: String?, val checked: Boolean, val similarTo: Long?, val pageId: Long?,
+    val review: Int, val place: String?, val more: String?
 )
 
 data class Exam(val id: Long, val heading: ExamHeading, val named: Boolean)
@@ -21,6 +22,9 @@ interface Files {
 }
 
 fun picture(pageId: Long, index: Int) = "p${pageId}_$index.jpg"
+
+/** A single question cut out for a second reading. */
+fun crop(questionId: Long) = "q$questionId.jpg"
 
 fun List<String>.packed(): String = buildJsonArray { forEach { add(it) } }.toString()
 fun unpack(s: String?): List<String> = s?.let { runCatching { Json.parseToJsonElement(it).jsonArray.map { e -> e.jsonPrimitive.content } }.getOrNull() }.orEmpty()
@@ -39,12 +43,15 @@ class Store(val db: Db, val now: () -> Instant) {
     fun refresh() { finder = load() }
 
     companion object {
+        const val WAITING = 0
+        const val APPROVED = 1
+        const val REJECTED = 2
         private const val PAGE = "SELECT id, batch_id, file_id, no, part, mode, text, whole, images, state FROM page"
-        private const val QUESTION = "SELECT q.id, q.kind, q.text, q.options, q.answer, q.printed, q.status, q.note, q.explanation, q.source, q.old_explanation, q.subject, q.topic, q.picture, q.doubt, q.checked, q.similar_to, q.page_id FROM question q"
+        private const val QUESTION = "SELECT q.id, q.kind, q.text, q.options, q.answer, q.printed, q.status, q.note, q.explanation, q.source, q.old_explanation, q.subject, q.topic, q.picture, q.doubt, q.checked, q.similar_to, q.page_id, q.review, q.place, q.more FROM question q"
         private fun page(r: Row) = Page(r.long(0), r.long(1), r.long(2), r.int(3), r.int(4), r.text(5)!!, r.text(6)!!, r.int(7) == 1, r.int(8), r.text(9)!!)
         private fun question(r: Row) = Question(
             r.long(0), r.text(1)!!, r.text(2)!!, unpack(r.text(3)), r.intOrNull(4), unpackKey(r.text(5)), Status.valueOf(r.text(6)!!), r.text(7), r.text(8), r.text(9), r.text(10),
-            r.text(11), r.text(12), r.int(13) == 1, r.text(14), r.int(15) == 1, if (r.isNull(16)) null else r.long(16), if (r.isNull(17)) null else r.long(17)
+            r.text(11), r.text(12), r.int(13) == 1, r.text(14), r.int(15) == 1, if (r.isNull(16)) null else r.long(16), if (r.isNull(17)) null else r.long(17), r.int(18), r.text(19), r.text(20)
         )
     }
 
@@ -95,6 +102,7 @@ class Store(val db: Db, val now: () -> Instant) {
             }
             if (newKey) db.run("UPDATE question SET printed = ?, answer = ?, checked = 0 WHERE id = ?", q.key.packed(), (q.key as? PrintedKey.Option)?.index, old.id)
             if (newWhy) db.run("UPDATE question SET explanation = ?, source = 'printed', checked = 0 WHERE id = ?", q.explanation, old.id)
+            if ((betterText || newKey || newWhy) && old.review == APPROVED) db.run("UPDATE question SET review = 0 WHERE id = ?", old.id)
             see(old.id, page.id, q.number)
             return@together Added.Known(old.id, betterText || newKey || newWhy)
         }
@@ -103,7 +111,7 @@ class Store(val db: Db, val now: () -> Instant) {
         val id = db.insert(
             "INSERT INTO question(kind, text, options, answer, printed, status, note, explanation, source, picture, doubt, checked, similar_to, page_id, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             if (q.written) "written" else "mcq", q.question, options.packed(), (q.key as? PrintedKey.Option)?.index?.takeIf { it < options.size }, q.key.packed(), status.name, note,
-            q.explanation, q.explanation?.let { "printed" }, if (q.needsPicture) 1 else 0, unsure ?: doubt, if (complete && !q.written && unsure == null) 0 else 1,
+            q.explanation, q.explanation?.let { "printed" }, if (q.needsPicture) 1 else 0, unsure ?: doubt, if (complete && !q.written) 0 else 1,
             if (match == QuestionMatch.RELATED) twin.first.id else null, page.id, time
         )
         finder.put(Stored(id, q.question, options))
@@ -128,9 +136,25 @@ class Store(val db: Db, val now: () -> Instant) {
     fun delete(id: Long) = db.together {
         db.run("DELETE FROM seen WHERE question_id = ?", id)
         db.run("DELETE FROM vote WHERE question_id = ?", id)
+        db.run("DELETE FROM card WHERE question_id = ?", id)
+        db.run("DELETE FROM test_item WHERE question_id = ?", id)
         db.run("DELETE FROM question WHERE id = ?", id)
         db.run("UPDATE question SET similar_to = NULL WHERE similar_to = ?", id)
         finder.remove(id)
         db.run("DELETE FROM exam WHERE id NOT IN (SELECT exam_id FROM seen WHERE exam_id IS NOT NULL)")
     }
+
+    /** Works out where the questions of a page stand on its pictures, once its lines are known. */
+    fun locate(page: Long) {
+        val lines = Place.unpackLines(db.one("SELECT lines FROM page WHERE id = ?", page) { it.text(0) })
+        if (lines.isEmpty()) return
+        val here = questions("WHERE q.page_id = ? ORDER BY (SELECT MIN(number) FROM seen s WHERE s.question_id = q.id AND s.page_id = q.page_id), q.id", page)
+        val spots = LinkedHashMap(here.associate { it.id to Place.find(it.text, it.options, lines) })
+        here.forEachIndexed { i, q -> if (spots.getValue(q.id).isEmpty()) spots[q.id] = Place.between(here.getOrNull(i - 1)?.let { spots.getValue(it.id).lastOrNull() }, here.getOrNull(i + 1)?.let { spots.getValue(it.id).firstOrNull() }) }
+        val reasons = Place.explanations(spots, lines)
+        for (q in here) db.run("UPDATE question SET place = ? WHERE id = ?", Place.pack(spots.getValue(q.id), reasons[q.id].orEmpty()), q.id)
+    }
+
+    /** Learning days start at 3 am, so a late evening still counts as the same day. */
+    fun day(time: Instant = now()): Long = time.atZone(java.time.ZoneId.systemDefault()).minusHours(3).toLocalDate().toEpochDay()
 }

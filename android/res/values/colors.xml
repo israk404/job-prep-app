@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="sheet">#AC1F64</color>
+    <color name="paper">#FFFFFF</color>
+    <color name="ink">#231C26</color>
+    <color name="soft">#6D6071</color>
+    <color name="rule">#ECD3E0</color>
+    <color name="accent">#AC1F64</color>
 </resources>

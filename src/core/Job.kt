@@ -17,11 +17,13 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
     companion object {
         const val BATCH = 20
         private const val TEXT_PER_REQUEST = 5000
-        private const val LIVE = "q.kind = 'mcq' AND q.checked = 0"
+        private const val LIVE = "q.kind = 'mcq' AND q.checked = 0 AND q.review <> 2 AND q.status <> 'INCOMPLETE'"
+        private const val CROPS = 4
     }
 
     fun waitingPages() = db.count("SELECT COUNT(*) FROM page WHERE state = 'queue'")
     fun waitingChecks() = db.count("SELECT COUNT(*) FROM question q WHERE $LIVE")
+    fun waitingLooks() = db.count("SELECT COUNT(*) FROM question WHERE reread = 1")
 
     @Synchronized fun start(done: () -> Unit = {}) {
         if (worker?.isAlive == true) return
@@ -48,6 +50,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
     private fun work() {
         readPages()
         nameExams()
+        lookAgain()
         check()
     }
 
@@ -96,6 +99,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
                 val home = if (pages.size == 1) first else BanglaText.grams(q.question + q.options.joinToString(" "), 4).let { g -> pages[grams.indices.maxByOrNull { i -> g.count { x -> x in grams[i] } }!!] }
                 when (store.add(q, home, doubt, unsure)) { is Store.Added.New -> added++; is Store.Added.Known -> known++ }
             }
+            pages.forEach { store.locate(it.id) }
             val h = result.heading?.let { heading(it).toString() }
             pages.forEachIndexed { i, p -> db.run("UPDATE page SET state = 'done', problem = NULL, heading = ?, book = ?, book_page = ? WHERE id = ?", if (i == 0) h else null, result.book, if (i == 0) result.bookPage else null, p.id) }
             progress = progress.copy(added = progress.added + added, known = progress.known + known)
@@ -129,6 +133,33 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
                 }
             }
         }
+    }
+
+    /** Reads chosen questions once more, each from its own enlarged picture. */
+    private fun lookAgain() {
+        val total = waitingLooks()
+        var done = 0
+        while (true) {
+            val batch = store.questions("WHERE q.reread = 1 ORDER BY q.id LIMIT $CROPS")
+            if (batch.isEmpty()) break
+            progress = progress.copy(stage = "Reading pictures again", done = done, total = total)
+            val shown = batch.mapNotNull { q -> files.read(crop(q.id))?.let { q to it } }
+            if (shown.isNotEmpty()) {
+                val eyes = ai.model(Role.LOOK) ?: ai.model(Role.READ) ?: throw AiTrouble(Trouble.NO_KEY, "")
+                val read = Reading.parse(ai.ask(eyes, "look again", Reading.cropPrompt(shown.size), shown.map { it.second }))?.questions.orEmpty().mapNotNull { q -> q.number?.let { it to q } }.toMap()
+                if (read.isEmpty()) warnings += "Some pictures could not be read again."
+                db.together { shown.forEachIndexed { i, (q, _) -> read[i + 1]?.let { compare(q, it) } } }
+            }
+            db.together { batch.forEach { db.run("UPDATE question SET reread = 0 WHERE id = ?", it.id); files.delete(crop(it.id)) } }
+            done += batch.size
+        }
+    }
+
+    private fun compare(q: Question, seen: ReadQuestion) {
+        val same = Misread.agree(q.text, q.options, seen.question, seen.options)
+        val note = if (same) "Read again from the picture: the same text." else "Read again from the picture: the text differs."
+        db.run("UPDATE question SET doubt = ?, note = ? WHERE id = ?", if (same) null else buildJsonObject { put("q", seen.question); put("o", seen.options.packed()) }.toString(), note, q.id)
+        if (seen.explanation != null && (q.explanation == null || q.source == "ai")) db.run("UPDATE question SET explanation = ?, source = 'printed', checked = 0 WHERE id = ?", seen.explanation, q.id)
     }
 
     // ---- exams ----

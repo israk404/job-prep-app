@@ -113,4 +113,15 @@ object Answers {
             if (r["ok"].text() == null) return@mapNotNull null
             id to ExplanationCheck(r["ok"].yes(), r["problem"].text()?.ifBlank { null }, r["better"].text()?.ifBlank { null })
         }.toMap()
+
+    /** A longer, simpler explanation for someone who did not understand the short one. */
+    fun morePrompt(q: ToSolve, answer: Int, known: String?): String = buildString {
+        append("A student preparing for Bangladesh government job exams got this question wrong or does not understand it. Explain it simply, in the language of the question.\n")
+        append("Give: why the answer is right, why the most tempting wrong option is wrong, and one short trick to remember it. For a calculation, show the steps. At most 110 words. Plain text, no headings, no markdown.\n")
+        append("If you are not sure of a fact, leave it out.\n\n")
+        append(q.question).append('\n')
+        q.options.forEachIndexed { i, o -> append(Reading.LETTERS[i]).append(") ").append(o).append('\n') }
+        append("Right answer: ").append(Reading.LETTERS[answer]).append(") ").append(q.options[answer]).append('\n')
+        if (known != null) append("Known explanation: ").append(known).append('\n')
+    }
 }

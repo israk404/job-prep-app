@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center_vertical" android:background="@drawable/widget_paper" android:paddingLeft="16dp" android:paddingRight="16dp" android:paddingTop="10dp" android:paddingBottom="10dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:id="@+id/streak" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="30sp" android:textStyle="bold" android:textColor="@color/ink" android:includeFontPadding="false" />
+        <TextView android:id="@+id/line" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:layout_marginLeft="12dp" android:textSize="14sp" android:textColor="@color/ink" android:maxLines="2" android:ellipsize="end" />
+    </LinearLayout>
+    <ImageView android:id="@+id/week" android:layout_width="match_parent" android:layout_height="26dp" android:layout_marginTop="8dp" android:scaleType="fitStart" android:contentDescription="The last seven days" />
+</LinearLayout>

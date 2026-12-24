@@ -3,9 +3,13 @@ package com.israk.jobprep
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -15,8 +19,11 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
@@ -50,6 +57,8 @@ class MainActivity : Activity() {
     private var photo: Uri? = null
     private var waiting: Int? = null          // the screen request that waits for a system window
     private var ready = false
+    private var away = false
+    private var goingTo: String? = null       // the screen a reminder or the widget asked for
     private val trouble = StringBuilder()
 
     private companion object { const val PICK = 1; const val SHOOT = 2; const val FOLDER = 3; const val COPY = 4 }
@@ -77,12 +86,39 @@ class MainActivity : Activity() {
         web.setWebViewClient(Pages())
         web.setWebChromeClient(Chrome())
         web.loadUrl(HOME + "index.html")
-        app.lastCrash()?.let { report("Job Prep closed by itself last time", it) }
+        app.lastCrash()?.let { report(if (it.startsWith("In the background")) "Something in the background failed" else "Job Prep closed by itself last time", it) }
         web.postDelayed({ if (!ready && !isFinishing) report("The screens did not open", "Android System WebView: ${webViewVersion()}\n$trouble") }, 15_000)
-        receive(intent)
+        receive(intent); follow(intent)
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receive(intent) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receive(intent); follow(intent) }
+
+    private fun follow(intent: Intent?) {
+        goingTo = intent?.getStringExtra("open") ?: return
+        intent.removeExtra("open")
+        go()
+    }
+
+    private fun go() {
+        val to = goingTo ?: return
+        if (!ready) return
+        goingTo = null
+        web.evaluateJavascript("window.phoneOpen && phoneOpen('$to')", null)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        app.inFront = true
+        Nudger.quiet(app)
+        if (away && ready && goingTo == null) web.evaluateJavascript("window.phoneBackAgain && phoneBackAgain()", null)
+        away = false
+    }
+
+    override fun onStop() {
+        super.onStop()
+        app.inFront = false; away = true
+        workers.execute { try { Nudger.refresh(app) } catch (e: Exception) { app.note(e) } }
+    }
 
     override fun onDestroy() { web.destroy(); workers.shutdown(); super.onDestroy() }
 
@@ -117,8 +153,16 @@ class MainActivity : Activity() {
                     "version" -> { ready = true; ok(id, JsonPrimitive(packageManager.getPackageInfo(packageName, 0).versionName)) }
                     "awake" -> { if (args.contains("true")) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); ok(id, JsonNull) }
                     "folder" -> ok(id, JsonPrimitive(app.folder?.let(ChosenFolder::title)))
-                    "inbox" -> { ready = true; ok(id, JsonArray(app.inbox.list().sorted().map { JsonPrimitive(it) })) }
+                    "inbox" -> { ready = true; go(); ok(id, JsonArray(app.inbox.list().sorted().map { JsonPrimitive(it) })) }
                     "inboxClear" -> { app.inbox.list().forEach(app.inbox::delete); ok(id, JsonNull) }
+                    "refresh" -> { workers.execute { try { Nudger.refresh(app) } catch (e: Exception) { app.note(e) } }; ok(id, JsonNull) }
+                    "tick" -> { web.performHapticFeedback(if (args.contains("true")) HapticFeedbackConstants.VIRTUAL_KEY else HapticFeedbackConstants.LONG_PRESS); ok(id, JsonNull) }
+                    "helpers" -> ok(id, buildJsonObject { put("notices", JsonPrimitive(mayNotify())); put("battery", JsonPrimitive((getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName))); put("overlay", JsonPrimitive(Settings.canDrawOverlays(this@MainActivity))); put("pin", JsonPrimitive(canPin())) })
+                    "askNotices" -> { allowNotices(); ok(id, JsonNull) }
+                    "askBattery" -> { page("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"); ok(id, JsonNull) }
+                    "askOverlay" -> { page(Settings.ACTION_MANAGE_OVERLAY_PERMISSION); ok(id, JsonNull) }
+                    "testNotice" -> { Nudger.test(app); ok(id, JsonNull) }
+                    "pinWidget" -> { AppWidgetManager::class.java.getMethod("requestPinAppWidget", ComponentName::class.java, Bundle::class.java, PendingIntent::class.java).invoke(AppWidgetManager.getInstance(this@MainActivity), ComponentName(this@MainActivity, DayWidget::class.java), null, null); ok(id, JsonNull) }
                     "pickFolder" -> window(id, FOLDER, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
                     "saveCopy" -> workers.execute {
                         try {
@@ -137,6 +181,22 @@ class MainActivity : Activity() {
         waiting?.let { ok(it, JsonNull) }
         waiting = id
         try { startActivityForResult(intent, code) } catch (e: ActivityNotFoundException) { waiting = null; failed(id, "This phone has no app for that.") }
+    }
+
+    private fun mayNotify(): Boolean = NotificationManager::class.java.getMethod("areNotificationsEnabled").invoke(getSystemService(Context.NOTIFICATION_SERVICE)) as Boolean
+
+    private fun canPin(): Boolean = try { AppWidgetManager::class.java.getMethod("isRequestPinAppWidgetSupported").invoke(AppWidgetManager.getInstance(this)) as Boolean } catch (e: Exception) { false }
+
+    /** Opens the system page where this app is allowed something. */
+    private fun page(action: String) = try { startActivity(Intent(action, Uri.parse("package:$packageName"))) } catch (e: ActivityNotFoundException) { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+
+    private fun allowNotices() {
+        if (mayNotify()) return
+        val may = "android.permission.POST_NOTIFICATIONS"
+        // Android asks only twice. After that its own settings page is the only way.
+        if (Build.VERSION.SDK_INT >= 33 && (!app.settings.getBoolean("askedNotices", false) || shouldShowRequestPermissionRationale(may))) {
+            app.settings.edit().putBoolean("askedNotices", true).apply(); requestPermissions(arrayOf(may), 9)
+        } else startActivity(Intent("android.settings.APP_NOTIFICATION_SETTINGS").putExtra("android.provider.extra.APP_PACKAGE", packageName))
     }
 
     private fun askForNotices() {

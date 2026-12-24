@@ -34,6 +34,28 @@ export async function openPdf(bytes) {
         return out.map(c => c ?? (drop ? '' : ' ')).join('').replace(/\r\n?/g, '\n');
       } finally { m.FPDFText_ClosePage(t); }
     }),
+    /** Printed lines with their boxes, as fractions of the page: [0, left, top, right, bottom, text]. */
+    lines: no => withPage(no, page => {
+      const t = m.FPDFText_LoadPage(page), W = m.FPDF_GetPageWidthF(page), H = m.FPDF_GetPageHeightF(page), box = malloc(32);
+      try {
+        const n = m.FPDFText_CountChars(t), out = [];
+        let line = null;
+        const close = () => { if (line?.text.trim() && line.x1 > line.x0) out.push([0, line.x0 / W, 1 - line.top / H, line.x1 / W, 1 - line.bottom / H, line.text.trim()]); line = null; };
+        for (let i = 0; i < n; i++) {
+          const c = m.FPDFText_GetUnicode(t, i);
+          if (c === 10 || c === 13 || c === 0xfffe || c === 0) { close(); continue; }
+          line ??= { x0: 1e9, x1: -1e9, top: -1e9, bottom: 1e9, text: '' };
+          if (c === 32 && m.FPDFText_IsGenerated(t, i) === 1) continue;
+          line.text += String.fromCodePoint(c);
+          if (c > 32 && m.FPDFText_GetCharBox(t, i, box, box + 8, box + 16, box + 24)) {
+            const [l, r, b, u] = [0, 8, 16, 24].map(k => heap.getValue(box + k, 'double'));
+            if (r > l && u > b) { line.x0 = Math.min(line.x0, l); line.x1 = Math.max(line.x1, r); line.bottom = Math.min(line.bottom, b); line.top = Math.max(line.top, u); }
+          }
+        }
+        close();
+        return out.sort((a, b) => a[2] - b[2] || a[1] - b[1]).map(l => l.map((v, i) => i > 0 && i < 5 ? Math.round(v * 1e4) / 1e4 : v));
+      } finally { free(box); m.FPDFText_ClosePage(t); }
+    }),
     draw: (no, width) => withPage(no, page => {
       const k = width / m.FPDF_GetPageWidthF(page), w = Math.round(width), h = Math.max(1, Math.round(m.FPDF_GetPageHeightF(page) * k)), b = m.FPDFBitmap_Create(w, h, 0);
       try {

@@ -54,6 +54,14 @@ Return only JSON: {"questions":[{"n":1,"q":"","o":["","","",""]}]}
 Use the number before the colon as "n". What follows it only shows which question is meant:
 """.trim() + "\n" + items.joinToString("\n") { (n, q) -> "$n: " + (q.number?.let { "the question with printed number $it" } ?: (q.question.split(Regex("\\s+")).take(3).joinToString(" ") + "…")) }
 
+    /** Asks for a fresh reading of single questions, each cut out as its own picture. */
+    fun cropPrompt(count: Int): String = """
+Each of these $count images shows one question from a Bangladeshi job exam. The first image is number 1, the next is number 2, and so on. A cut-off neighbour may be visible at the top or bottom edge; ignore it.
+Copy each question letter by letter, exactly as printed. Look closely at similar letters and joined letters. Do not correct spelling, do not solve, and never fill in anything that is missing.
+Write fractions as 2/3 and powers as x². "x" is the printed explanation if one is visible, otherwise null.
+Return only JSON: {"questions":[{"n":1,"q":"","o":["","","",""],"x":null}]}
+""".trim()
+
     private val json = Json { isLenient = true; ignoreUnknownKeys = true }
 
     /** The reply as JSON, or null when it cannot be read. Accepts text around the JSON. */

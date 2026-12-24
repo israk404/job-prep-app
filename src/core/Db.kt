@@ -21,13 +21,14 @@ fun <T> Db.one(sql: String, vararg args: Any?, map: (Row) -> T): T? = query(sql,
 fun Db.count(sql: String, vararg args: Any?): Int = one(sql, *args) { it.int(0) } ?: 0
 
 object Schema {
-    const val VERSION = 1
+    const val VERSION = 2
 
     fun prepare(db: Db) {
         val has = db.count("PRAGMA user_version")
         if (has >= VERSION) return
         db.together {
             if (has < 1) V1.forEach { db.run(it) }
+            if (has < 2) V2.forEach { db.run(it) }
             db.run("PRAGMA user_version = $VERSION")
         }
     }
@@ -48,5 +49,28 @@ object Schema {
         "CREATE TABLE vote(question_id INTEGER NOT NULL, role TEXT NOT NULL, model TEXT NOT NULL, option INTEGER, reason TEXT, PRIMARY KEY(question_id, role))",
         "CREATE TABLE usage(id INTEGER PRIMARY KEY, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, purpose TEXT NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cost REAL NOT NULL)",
         "CREATE TABLE setting(name TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+
+    /** Version 0.2: every question needs the person's approval, and learning begins. Days are numbered from 1970 and start at 3 am. */
+    private val V2 = listOf(
+        // review: 0 waiting, 1 approved, 2 rejected
+        "ALTER TABLE question ADD COLUMN review INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE question ADD COLUMN reviewed INTEGER",
+        "ALTER TABLE question ADD COLUMN place TEXT",
+        "ALTER TABLE question ADD COLUMN reread INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE question ADD COLUMN more TEXT",
+        "ALTER TABLE page ADD COLUMN lines TEXT",
+        "UPDATE question SET review = 1, reviewed = created WHERE note IN ('You set this answer.', 'You accepted this answer.')",
+        "CREATE INDEX question_review ON question(review)",
+        "CREATE INDEX question_page ON question(page_id)",
+        "CREATE TABLE card(question_id INTEGER PRIMARY KEY, stability REAL NOT NULL, difficulty REAL NOT NULL, due INTEGER NOT NULL, last INTEGER NOT NULL, first INTEGER NOT NULL, reps INTEGER NOT NULL, lapses INTEGER NOT NULL, hold INTEGER NOT NULL DEFAULT 0)",
+        "CREATE INDEX card_due ON card(due)",
+        // mode: learn, review, again (repeated in the same session), test, model, popup
+        "CREATE TABLE answer(id INTEGER PRIMARY KEY, question_id INTEGER NOT NULL, time INTEGER NOT NULL, day INTEGER NOT NULL, mode TEXT NOT NULL, chosen INTEGER, correct INTEGER NOT NULL, grade INTEGER NOT NULL, ms INTEGER NOT NULL, before TEXT)",
+        "CREATE INDEX answer_day ON answer(day)",
+        "CREATE INDEX answer_question ON answer(question_id)",
+        "CREATE TABLE day(day INTEGER PRIMARY KEY, complete INTEGER NOT NULL DEFAULT 0, pause INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE test(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, created INTEGER NOT NULL, day INTEGER NOT NULL, minutes INTEGER, negative REAL NOT NULL DEFAULT 0, finished INTEGER)",
+        "CREATE TABLE test_item(test_id INTEGER NOT NULL, position INTEGER NOT NULL, question_id INTEGER NOT NULL, options TEXT NOT NULL, chosen INTEGER, flag INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(test_id, position))"
     )
 }

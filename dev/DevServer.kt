@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 class JdbcDb(file: String) : Db {
     private val c: Connection = DriverManager.getConnection("jdbc:sqlite:$file")
     private var depth = 0
+    init { c.createStatement().use { it.execute("PRAGMA synchronous = OFF") } }
     private fun bind(p: PreparedStatement, a: Array<out Any?>, asText: Boolean) = a.forEachIndexed { i, v ->
         when { v == null -> p.setObject(i + 1, null); asText -> p.setString(i + 1, v.toString()); v is Double -> p.setDouble(i + 1, v); v is Number -> p.setLong(i + 1, v.toLong()); else -> p.setString(i + 1, v.toString()) }
     }
@@ -62,7 +63,10 @@ fun app(dir: File, ai: String?, now: () -> Instant = { Instant.now() }, keys: Ke
 
 /** Runs the real app in a computer's browser: DevServer <data folder> <web folder> <port> [address of a pretend AI] */
 fun main(a: Array<String>) {
-    val dir = File(a[0]); val web = File(a[1]); val api = app(dir, a.getOrNull(3))
+    val dir = File(a[0]); val web = File(a[1]); 
+    // For trying out weeks of use: clock.txt holds how many days (or fractions) the clock is ahead.
+    val clock = File(dir, "clock.txt")
+    val api = app(dir, a.getOrNull(3), { Instant.now().plusSeconds(((clock.takeIf { it.isFile }?.readText()?.trim()?.toDoubleOrNull() ?: 0.0) * 86400).toLong()) })
     val s = HttpServer.create(InetSocketAddress("127.0.0.1", a[2].toInt()), 0)
     s.executor = Executors.newFixedThreadPool(8)
     fun HttpExchange.send(code: Int, type: String, b: ByteArray) { responseHeaders.add("Content-Type", type); responseHeaders.add("Cache-Control", "no-store"); sendResponseHeaders(code, if (b.isEmpty()) -1 else b.size.toLong()); responseBody.use { it.write(b) } }

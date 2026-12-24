@@ -1,0 +1,112 @@
+package com.israk.jobprep.core
+
+import com.israk.jobprep.core.Reading.int
+import com.israk.jobprep.core.Reading.text
+import kotlinx.serialization.json.*
+import kotlin.math.pow
+import kotlin.random.Random
+
+/** The short daily test and full model tests. An open test survives closing the app. */
+class Tests(private val store: Store, private val study: Study, private val random: Random = Random.Default) {
+    private val db = store.db
+
+    companion object {
+        /** Questions per subject in a 200-question BCS paper, counted from the 50th BCS. */
+        val BCS = linkedMapOf("bangla" to 30, "english" to 30, "bangladesh" to 25, "world" to 25, "math" to 20, "mental" to 15, "computer" to 15, "science" to 15, "ethics" to 15, "geography" to 10)
+
+        /** Splits [count] by the weights, never giving a subject more than it has. */
+        fun split(count: Int, weights: Map<String, Int>, have: Map<String, Int>): Map<String, Int> {
+            val out = LinkedHashMap<String, Int>()
+            weights.keys.forEach { out[it] = 0 }
+            repeat(minOf(count, weights.keys.sumOf { have[it] ?: 0 })) {
+                val s = weights.keys.filter { out.getValue(it) < (have[it] ?: 0) && weights.getValue(it) > 0 }.minByOrNull { (out.getValue(it) + 0.5) / weights.getValue(it) } ?: return out
+                out[s] = out.getValue(s) + 1
+            }
+            return out
+        }
+    }
+
+    private fun open(kind: String, title: String, minutes: Int?, negative: Double, questions: List<Question>): Long = db.together {
+        if (questions.isEmpty()) throw Refused("There are no approved questions for this test yet.")
+        db.run("DELETE FROM test_item WHERE test_id IN (SELECT id FROM test WHERE finished IS NULL AND kind = ?)", kind)
+        db.run("DELETE FROM test WHERE finished IS NULL AND kind = ?", kind)
+        val id = db.insert("INSERT INTO test(kind, title, created, day, minutes, negative) VALUES(?,?,?,?,?,?)", kind, title, store.now().toEpochMilli(), study.today(), minutes, negative)
+        questions.forEachIndexed { i, q -> db.run("INSERT INTO test_item(test_id, position, question_id, options) VALUES(?,?,?,?)", id, i, q.id, Shuffle.order(q.options, q.explanation, random).joinToString(",")) }
+        id
+    }
+
+    /** Half from the last days, then older ones, then the weakest. Nothing that was already answered today. */
+    fun daily(): Long {
+        val t = study.today()
+        db.one("SELECT id FROM test WHERE kind = 'daily' AND day = $t AND finished IS NULL") { it.long(0) }?.let { return it }
+        val n = study.goals().test
+        class C(val id: Long, val first: Long, val weak: Double, val today: Boolean)
+        val pool = db.query("SELECT c.question_id, c.first, c.stability, c.lapses, c.last FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND c.first < $t AND ${Study.USABLE}") { C(it.long(0), it.long(1), it.int(3) * 10 - it.real(2), it.long(4) >= t) }.shuffled(random)
+        val rested = pool.filter { !it.today }.ifEmpty { pool }
+        val pick = LinkedHashSet<Long>()
+        rested.filter { it.first >= t - 2 }.take((n + 1) / 2).forEach { pick += it.id }
+        rested.sortedByDescending { it.weak }.take(maxOf(1, n / 5) + pick.size).forEach { if (pick.size < (n + 1) / 2 + n / 5) pick += it.id }
+        rested.forEach { if (pick.size < n) pick += it.id }
+        pool.forEach { if (pick.size < n) pick += it.id }
+        return open("daily", "Daily test", null, 0.0, pick.shuffled(random).mapNotNull(store::question))
+    }
+
+    /** from: all, unseen, weak or an exam's number. subjects: "bcs" or a list of codes. */
+    fun model(a: JsonObject): Long {
+        val count = (a["count"].int() ?: 50).coerceIn(5, 200)
+        val from = a["from"].text() ?: "all"
+        val exam = from.toLongOrNull()
+        val t = study.today()
+        if (exam != null) {
+            val list = store.questions("WHERE ${Study.USABLE} AND q.id IN (SELECT question_id FROM seen WHERE exam_id = $exam) ORDER BY (SELECT MIN(number) FROM seen s WHERE s.question_id = q.id AND s.exam_id = $exam)")
+            return open("model", store.exams().firstOrNull { it.id == exam }?.heading?.name?.ifEmpty { null } ?: "Past paper", a["minutes"].int(), a["negative"].text()?.toDoubleOrNull() ?: 0.0, list)
+        }
+        class C(val id: Long, val subject: String, val rank: Double)
+        val extra = when (from) { "unseen" -> "AND c.question_id IS NULL"; "weak" -> "AND (c.lapses > 0 OR c.stability < 3)"; else -> "" }
+        // Random, but questions not met lately, missed before or asked in several exams have better chances.
+        val all = db.query("SELECT q.id, COALESCE(q.subject, 'other'), c.question_id IS NULL, COALESCE(c.lapses, 0), COALESCE(c.last, 0), (SELECT COUNT(DISTINCT s.exam_id) FROM seen s WHERE s.question_id = q.id) FROM question q LEFT JOIN card c ON c.question_id = q.id WHERE ${Study.USABLE} AND COALESCE(c.hold, 0) = 0 $extra") {
+            val weight = (if (it.int(2) == 1) 1.5 else 1.0) * (if (it.int(3) > 0) 1.5 else 1.0) * (if (it.int(5) > 1) 1.5 else 1.0) * (if (it.long(4) > t - 3) 0.2 else 1.0)
+            C(it.long(0), it.text(1)!!, random.nextDouble().pow(1 / weight))
+        }.groupBy { it.subject }
+        val chosen = (a["subjects"] as? JsonArray)?.mapNotNull { it.text() }.orEmpty()
+        val weights = if (chosen.isEmpty()) (BCS + all.keys.filter { it !in BCS }.associateWith { 0 }) else chosen.associateWith { BCS[it] ?: 10 }
+        var parts = split(count, weights, all.mapValues { it.value.size })
+        val short = count - parts.values.sum()
+        // Subjects outside the BCS list only fill what the others cannot.
+        if (short > 0 && chosen.isEmpty()) parts = parts + split(short, all.keys.filter { it !in BCS }.associateWith { 1 }, all.mapValues { it.value.size })
+        val ids = parts.flatMap { (s, n) -> all[s].orEmpty().sortedByDescending { it.rank }.take(n).map { it.id } }
+        return open("model", "Model test", a["minutes"].int(), a["negative"].text()?.toDoubleOrNull() ?: 0.0, ids.mapNotNull(store::question))
+    }
+
+    class Item(val position: Int, val shown: Shown, val chosen: Int?, val flag: Boolean)
+
+    fun items(id: Long): List<Item> = db.query("SELECT position, question_id, options, chosen, flag FROM test_item WHERE test_id = $id ORDER BY position") { r -> listOf(r.long(0), r.long(1), r.text(2)!!, r.intOrNull(3), r.int(4)) }.mapNotNull { r ->
+        store.question(r[1] as Long)?.let { q -> Item((r[0] as Long).toInt(), Shown(q, (r[2] as String).split(",").map { it.toInt() }.takeIf { it.size == q.options.size } ?: q.options.indices.toList()), r[3] as Int?, r[4] == 1) }
+    }
+
+    fun mark(id: Long, position: Int, chosen: Int?, flag: Boolean) = db.run("UPDATE test_item SET chosen = ?, flag = ? WHERE test_id = ? AND position = ? AND EXISTS (SELECT 1 FROM test WHERE id = ? AND finished IS NULL)", chosen, if (flag) 1 else 0, id, position, id)
+
+    /** Closes the test. Mistakes go back into learning by themselves. */
+    fun finish(id: Long) {
+        if (db.count("SELECT COUNT(*) FROM test WHERE id = $id AND finished IS NULL") == 0) return
+        val daily = db.one("SELECT kind FROM test WHERE id = $id") { it.text(0) } == "daily"
+        db.together {
+            for (i in items(id)) if (i.chosen != null) study.answer(i.shown.question.id, i.chosen, null, 0, if (daily) "test" else "model")
+            db.run("UPDATE test SET finished = ? WHERE id = ?", store.now().toEpochMilli(), id)
+        }
+        study.markDay()
+    }
+
+    fun drop(id: Long) = db.together { db.run("DELETE FROM test_item WHERE test_id = ?", id); db.run("DELETE FROM test WHERE id = ?", id) }
+
+    fun openOne(kind: String): Long? = db.one("SELECT id FROM test WHERE kind = ? AND finished IS NULL ORDER BY id DESC LIMIT 1", kind) { it.long(0) }
+
+    class Score(val right: Int, val wrong: Int, val skipped: Int, val marks: Double, val bySubject: List<Triple<String, Int, Int>>)
+
+    fun score(id: Long): Score {
+        val negative = db.one("SELECT negative FROM test WHERE id = $id") { it.real(0) } ?: 0.0
+        val all = items(id)
+        val right = all.count { it.chosen != null && it.chosen == it.shown.question.answer }; val skipped = all.count { it.chosen == null }; val wrong = all.size - right - skipped
+        return Score(right, wrong, skipped, right - wrong * negative, all.groupBy { it.shown.question.subject ?: "other" }.map { (s, l) -> Triple(s, l.count { it.chosen != null && it.chosen == it.shown.question.answer }, l.size) }.sortedByDescending { it.third })
+    }
+}

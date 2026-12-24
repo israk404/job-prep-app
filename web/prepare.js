@@ -16,7 +16,7 @@ async function reader() {
 let turn = 0;
 async function readOffline(canvas) {
   const r = (await reader())[turn++ % 2];
-  const mine = r.busy.then(() => r.w.recognize(canvas)).then(x => x.data.text);
+  const mine = r.busy.then(() => r.w.recognize(canvas, {}, { text: true, blocks: true })).then(x => x.data);
   r.busy = mine.catch(() => {});
   return mine;
 }
@@ -43,14 +43,20 @@ function grey(source) {
   return { w: c.width, h: c.height, bytes: out, dark: dark / out.length };
 }
 
+/** Reads a picture on the phone: its text, and each printed line with its box as fractions of the picture. */
+async function readLines(c, image) {
+  const small = part(c, [0, 0, 1, 1], Math.min(1400, Math.max(1100, c.width))), r = await readOffline(small);
+  const lines = (r.blocks ?? []).flatMap(b => b.paragraphs).flatMap(p => p.lines).filter(l => l.text.trim()).map(l => [image, l.bbox.x0 / small.width, l.bbox.y0 / small.height, l.bbox.x1 / small.width, l.bbox.y1 / small.height, l.text.trim()].map((v, i) => i > 0 && i < 5 ? Math.round(v * 1e4) / 1e4 : v));
+  return { text: r.text, lines };
+}
+
 /** Cuts one picture into pages and columns, reads it offline, and stores it. */
 async function storePicture(source, g, ids, no, quick) {
   const cuts = await api('cut', { w: g.w, h: g.h, gray: await base64(new Blob([g.bytes])) });
   for (let p = 0; p < cuts.length; p++) {
     const columns = cuts[p].columns.map(b => part(source, b));
-    const toRead = quick ? [part(columns[0], [0, .08, 1, .45])] : columns;
-    const text = (await Promise.all(toRead.map(c => readOffline(part(c, [0, 0, 1, 1], Math.min(1400, Math.max(1100, c.width))))))).join('\n');
-    await api('page', { ...ids, no, part: p, mode: 'image', whole: !quick, text, images: await Promise.all(columns.map(async c => base64(await jpeg(c)))) });
+    const read = await Promise.all((quick ? [part(columns[0], [0, .08, 1, .45])] : columns).map(readLines));
+    await api('page', { ...ids, no, part: p, mode: 'image', whole: !quick, text: read.map(r => r.text).join('\n'), lines: quick ? null : read.flatMap(r => r.lines), images: await Promise.all(columns.map(async c => base64(await jpeg(c)))) });
   }
 }
 
@@ -87,7 +93,7 @@ export async function prepare(files, tell, stopped) {
         if (!f.doc) { const c = await decodePhoto(f.file); await storePicture(c, grey(c), ids, no, quick); }
         else {
           const text = f.doc.text(no), v = f.doc.size(no);
-          if (await api('usable', { text })) await api('page', { ...ids, no, part: 0, mode: 'text', whole: true, text, images: [await base64(await jpeg(f.doc.draw(no, 1000), .75))] });
+          if (await api('usable', { text })) await api('page', { ...ids, no, part: 0, mode: 'text', whole: true, text, lines: f.doc.lines(no), images: [await base64(await jpeg(f.doc.draw(no, 1000), .75))] });
           else {
             const c = f.doc.draw(no, v.w > v.h ? 2000 : 1500), g = grey(c);
             if (g.dark > .002) await storePicture(c, g, ids, no, quick);   // empty pages are left out
@@ -100,4 +106,36 @@ export async function prepare(files, tell, stopped) {
   }
   await rest();
   return problems;
+}
+
+// ---- pictures of single questions ----
+
+async function pictureOf(page, i) {
+  const r = await fetch(`pictures/p${page}_${i}.jpg`);
+  if (!r.ok) throw new Error('The picture of this page is no longer on the phone.');
+  const b = await createImageBitmap(await r.blob()), c = part(b, [0, 0, 1, 1]);
+  b.close();
+  return c;
+}
+
+const looking = new Map();
+/** Reads a stored page again to learn where its questions stand. Needed once per page, for pages that were only read in part. */
+export function locate(page, images) {
+  if (!looking.has(page)) looking.set(page, (async () => {
+    const read = [];
+    for (let i = 0; i < images; i++) read.push(await readLines(await pictureOf(page, i), i));
+    await api('lines', { page, lines: read.flatMap(r => r.lines), text: read.map(r => r.text).join('\n') });
+  })().finally(() => looking.delete(page)));
+  return looking.get(page);
+}
+
+/** Cuts a question out of its page, enlarged, with a little room around it. Two pieces are put under each other. */
+export async function cutOut(q) {
+  const spots = q.place?.q?.length ? [...q.place.q, ...(q.source === 'printed' ? q.place.x : [])] : [[0, 0, 1, 0, 1]], pieces = [];
+  for (const [i, y0, y1] of spots) { const c = await pictureOf(q.page, i), room = 14 / c.height; pieces.push(part(c, [0, Math.max(0, y0 - room), 1, Math.min(1, y1 + room)])); }
+  const w = Math.max(...pieces.map(p => p.width)), k = Math.min(2, 1400 / w), out = canvas(w * k, pieces.reduce((a, p) => a + p.height, 0) * k), g = out.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, out.width, out.height); g.imageSmoothingQuality = 'high';
+  let y = 0;
+  for (const p of pieces) { g.drawImage(p, 0, y, p.width * k, p.height * k); y += p.height * k; }
+  return jpeg(out, .9);
 }
