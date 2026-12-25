@@ -1,5 +1,20 @@
 package com.israk.jobprep.core
 
+/** Knows ordinary Bangla words: from a word list, and from the questions the person has approved. */
+class Words(private val load: () -> List<String>) {
+    private val list: Set<String> by lazy { runCatching { load().mapTo(HashSet(60_000)) { BanglaText.tidy(it.trim()) } }.getOrDefault(HashSet()) }
+
+    private companion object {
+        val ENDINGS = listOf("গুলোর", "গুলো", "গুলি", "দের", "টির", "টিকে", "টিতে", "টি", "টা", "কেই", "কে", "এর", "ের", "েই", "রই", "তে", "ে", "র", "ই", "ও", "য়", "য়ের", "ায়").map(BanglaText::tidy).sortedByDescending { it.length }
+    }
+
+    /** [bank]: how many approved questions hold a word. One could be a misread letter, two are not. */
+    fun known(word: String, bank: Map<String, Int> = emptyMap()): Boolean {
+        fun has(w: String) = w in list || (bank[w] ?: 0) >= 2
+        return has(word) || ENDINGS.any { e -> word.length - e.length >= 3 && word.endsWith(e) && has(word.dropLast(e.length)) }
+    }
+}
+
 /** Decides which questions need a second look, by comparing the AI's text with the phone's own offline reading. */
 object Misread {
     private val language = Regex(
@@ -12,6 +27,9 @@ object Misread {
         val seen = offline.flatMapTo(HashSet()) { BanglaText.words(it) }
         return (listOf(question) + options).flatMap(BanglaText::words).filter { it !in seen }.distinct()
     }
+
+    /** Written where a question's doubtful words would stand, when nothing could be compared with its text yet. */
+    const val NOT_COMPARED = "?"
 
     fun identicalOptions(options: List<String>): Boolean {
         val k = options.map { BanglaText.asciiDigits(BanglaText.tidy(it)).filterNot(Char::isWhitespace).lowercase() }.filter { it.isNotEmpty() }

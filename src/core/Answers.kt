@@ -7,8 +7,11 @@ import kotlinx.serialization.json.*
 
 enum class Status { VERIFIED, AI_ANSWER, NO_CORRECT_OPTION, INCOMPLETE, NEEDS_REVIEW }
 
-/** One AI's own answer. [option] is null when it says no option is right. */
-data class Solved(val option: Int?, val reason: String, val subject: String? = null, val topic: String? = null)
+/** One AI's own answer. [option] is null when it says no option is right. [changes]: the right answer can change as years pass. */
+data class Solved(val option: Int?, val reason: String, val subject: String? = null, val topic: String? = null, val changes: Boolean? = null)
+
+/** Where one AI files a question. */
+data class Filed(val subject: String?, val topic: String?, val changes: Boolean?)
 
 data class Decision(val status: Status, val answer: Int?, val note: String)
 
@@ -64,13 +67,14 @@ object Answers {
         }
     }
 
+    private const val CHANGES = "\"v\" is true when the right answer can become wrong as years pass, such as who holds an office, the latest record, rank, price, population, budget or number of members. Otherwise it is false.\n"
+
     fun solvePrompt(items: List<ToSolve>): String = buildString {
         append("Answer these multiple-choice questions from Bangladeshi job exams. Work each one out yourself; calculate carefully where needed.\n")
         append("Judge spelling questions letter by letter. If no option is right, use \"none\".\n")
         append("\"why\" is one or two short sentences in the language of the question.\n")
-        append("\"s\" is the subject code and \"t\" the topic number from this list; use 0 when no topic fits.\n")
-        append(Subjects.forPrompt)
-        append("Return only JSON: {\"answers\":[{\"id\":1,\"a\":\"ক\",\"why\":\"\",\"s\":\"math\",\"t\":2}]}\n\n")
+        append(CHANGES).append(Subjects.RULES).append(Subjects.forPrompt)
+        append("Return only JSON: {\"answers\":[{\"id\":1,\"a\":\"ক\",\"why\":\"\",\"s\":\"math\",\"t\":2,\"v\":false}]}\n\n")
         for (q in items) {
             append(q.id).append(". ").append(q.question).append('\n')
             q.options.forEachIndexed { i, o -> append(Reading.LETTERS[i]).append(") ").append(o).append('\n') }
@@ -87,13 +91,27 @@ object Answers {
             val size = sizes[id] ?: return@mapNotNull null
             val a = r["a"].text()?.trim().orEmpty()
             val why = r["why"].text()?.trim().orEmpty()
-            val subject = Subjects.find(r["s"].text())
-            val topic = subject?.topics?.getOrNull((r["t"].int() ?: 0) - 1)
-            if (a.equals("none", true)) return@mapNotNull id to Solved(null, why, subject?.code, topic)
+            val f = filed(r)
+            if (a.equals("none", true)) return@mapNotNull id to Solved(null, why, f.subject, f.topic, f.changes)
             val k = Reading.key(a) as? PrintedKey.Option ?: return@mapNotNull null
-            if (k.index < size) id to Solved(k.index, why, subject?.code, topic) else null
+            if (k.index < size) id to Solved(k.index, why, f.subject, f.topic, f.changes) else null
         }.toMap()
     }
+
+    private fun filed(r: JsonObject): Filed {
+        val subject = Subjects.find(r["s"].text())
+        return Filed(subject?.code, subject?.topics?.getOrNull((r["t"].int() ?: 0) - 1), r["v"].text()?.let { it.equals("true", true) })
+    }
+
+    /** Asks only for the subject and whether the answer can change, for questions that have an answer already. */
+    fun filePrompt(items: List<ToSolve>): String = buildString {
+        append("File these questions from Bangladeshi job exams. Do not solve them.\n")
+        append(CHANGES).append(Subjects.RULES).append(Subjects.forPrompt)
+        append("Return only JSON: {\"files\":[{\"id\":1,\"s\":\"math\",\"t\":2,\"v\":false}]}\n\n")
+        for (q in items) append(q.id).append(". ").append(q.question.take(300)).append(" [").append(q.options.joinToString(" / ").take(160)).append("]\n")
+    }
+
+    fun parseFiles(reply: String): Map<Int, Filed> = (Reading.jsonIn(reply)?.get("files") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { r -> r["id"].int()?.let { it to filed(r) } }.toMap()
 
     fun explanationPrompt(items: List<Triple<ToSolve, Int, String>>): String = buildString {
         append("Each item has a question, its correct answer and a printed explanation. Check the explanation.\n")

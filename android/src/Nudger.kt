@@ -18,12 +18,15 @@ import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.media.AudioManager
+import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.View
 import android.widget.RemoteViews
 import com.israk.jobprep.core.DayMark
 import com.israk.jobprep.core.Nudge
 import com.israk.jobprep.core.Nudges
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.random.Random
@@ -98,35 +101,61 @@ class NudgeReceiver : BroadcastReceiver() {
     }
 }
 
-/** The day on the home screen: streak, what is left, and the last seven days as answer circles. */
+/** The home screen widget: the streak, what is left today, the days to the exam, and one missed question with its answer. */
 class DayWidget : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+    private fun later(context: Context, work: (App) -> Unit) {
         val app = context.applicationContext as App
         val done = goAsync()
-        Thread { try { draw(app) } catch (e: Exception) { app.note(e) } finally { done.finish() } }.start()
+        Thread { try { work(app) } catch (e: Exception) { app.note(e) } finally { done.finish() } }.start()
     }
 
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = later(context) { draw(it) }
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) = later(context) { draw(it) }
+    override fun onReceive(context: Context, intent: Intent) { if (intent.action == NEXT) later(context) { it.api.study.glance(next = true); draw(it) } else super.onReceive(context, intent) }
+
     companion object {
+        const val NEXT = "com.israk.jobprep.NEXT"
+        /** Below this height, in dp, there is no room for the question. */
+        private const val TALL = 140
+
         fun draw(app: App) {
             val manager = AppWidgetManager.getInstance(app) ?: return
             val ids = manager.getAppWidgetIds(ComponentName(app, DayWidget::class.java))
             if (ids.isEmpty()) return
-            val p = app.api.study.plan(); val s = app.api.study.streak()
-            val left = p.left + if (p.testNeeded && !p.testDone) app.api.study.goals().test else 0
-            val minutes = Math.ceil(left * app.api.study.secondsPerQuestion() / 60).toInt()
-            val v = RemoteViews(app.packageName, R.layout.widget)
-            v.setTextViewText(R.id.streak, s.length.toString())
-            v.setTextViewText(R.id.line, when {
-                p.complete -> "Today’s sheet is full"
-                p.away >= 3 -> "Five questions, two minutes. Nothing to catch up."
-                p.work >= 5 -> "Today is kept. $left left for the goal"
-                left > 0 -> "$left questions today, about $minutes min"
-                app.api.desk.waiting() > 0 -> "${app.api.desk.waiting()} questions wait for review"
-                else -> "Nothing is due today"
-            })
-            v.setImageViewBitmap(R.id.week, circles(app, (p.day - 6..p.day).map { s.marks[it] ?: DayMark.NONE }))
-            v.setOnClickPendingIntent(R.id.widget, Nudger.open(app, if (p.left > 0) "learn/today" else "today", 22))
-            manager.updateAppWidget(ids, v)
+            val study = app.api.study
+            val p = study.plan(); val s = study.streak(); val g = study.goals()
+            val left = p.left + if (p.testNeeded && !p.testDone) g.test else 0
+            val minutes = Math.ceil(left * study.secondsPerQuestion() / 60).toInt()
+            val days = g.exam?.let { it.toEpochDay() - LocalDate.now().toEpochDay() }?.takeIf { it >= 0 }
+            val q = study.glance()
+            for (id in ids) {
+                val v = RemoteViews(app.packageName, R.layout.widget)
+                v.setTextViewText(R.id.streak, s.length.toString())
+                v.setTextViewText(R.id.streak_word, if (s.length == 1) "day in a row" else "days in a row")
+                v.setTextViewText(R.id.line, when {
+                    p.complete -> "Today’s sheet is full"
+                    p.away >= 3 -> "Five questions, two minutes. Nothing to catch up."
+                    p.work >= 5 -> "Today is kept. $left left for the goal"
+                    left > 0 -> "$left questions left today, about $minutes min"
+                    app.api.desk.waiting() > 0 -> "${app.api.desk.waiting()} questions wait for review"
+                    else -> "Nothing is due today"
+                })
+                v.setTextViewText(R.id.exam, days?.let { val name = g.examName?.ifBlank { null } ?: "your exam"; if (it == 0L) "$name is today" else "$it ${if (it == 1L) "day" else "days"} to $name" }.orEmpty())
+                v.setViewVisibility(R.id.exam, if (days == null) View.GONE else View.VISIBLE)
+                v.setImageViewBitmap(R.id.week, circles(app, (p.day - 6..p.day).map { s.marks[it] ?: DayMark.NONE }))
+                // In portrait the largest height is the real one. 0 means the home screen does not tell.
+                val height = manager.getAppWidgetOptions(id)?.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT) ?: 0
+                val room = q != null && (height == 0 || height >= TALL)
+                v.setViewVisibility(R.id.quiz, if (room) View.VISIBLE else View.GONE)
+                if (q != null && room) {
+                    v.setTextViewText(R.id.ask, q.text)
+                    v.setTextViewText(R.id.right, "✓ " + q.answer?.let { q.options.getOrNull(it) }.orEmpty())
+                    v.setOnClickPendingIntent(R.id.next, PendingIntent.getBroadcast(app, 23, Intent(app, DayWidget::class.java).setAction(NEXT), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                    v.setOnClickPendingIntent(R.id.quiz, Nudger.open(app, "learn/mistakes", 24))
+                }
+                v.setOnClickPendingIntent(R.id.widget, Nudger.open(app, if (p.left > 0) "learn/today" else "today", 22))
+                manager.updateAppWidget(id, v)
+            }
         }
 
         private fun circles(app: App, marks: List<DayMark>): Bitmap {

@@ -1,12 +1,14 @@
 // The short daily test and full model tests.
 import { api } from './phone.js';
-import { h, btn, act, ask, say, count, day, LETTERS, letters, longOptions, cutting, field } from './ui.js';
+import { h, btn, act, ask, say, count, day, LETTERS, longOptions, cutting, field } from './ui.js';
+import { readyApp } from './askai.js';
+import { helpRow } from './help.js';
 
 export const daily = () => run(api('testDaily'));
 export const test = (go, id) => run(api('testOpen', id ? { id: +id } : {}));
 
 async function run(wait) {
-  const t = await wait;
+  const [t] = await Promise.all([wait, readyApp()]);
   if (t.finished) return result(t);
   document.body.classList.add('focus');
   const items = t.items, off = Date.now() - t.now, end = t.minutes ? t.created + t.minutes * 60000 : null;
@@ -51,7 +53,7 @@ function result(t) {
   const s = t.score, total = s.right + s.wrong + s.skipped, miss = t.items.filter(i => i.chosen !== i.right);
   return [h('h1', t.kind === 'daily' ? 'Daily test' : t.title), h('p.big.num', `${s.right} of ${total}`), h('p', [s.wrong && `${s.wrong} wrong`, s.skipped && `${s.skipped} not answered`, t.negative > 0 && `${+s.marks.toFixed(2)} marks with ${t.negative} taken off for each wrong answer`].filter(Boolean).join(', ') || 'Everything right.'),
     s.subjects.length > 1 && [h('h2', 'By subject'), h('div.bars', s.subjects.map(x => h('div.barrow', h('span', x.name), h('span.num', `${x.right}/${x.total}`), h('div.track', { role: 'img', 'aria-label': `${x.right} of ${x.total} right` }, h('i', { style: `width:${100 * x.right / x.total}%` })))))],
-    miss.length > 0 && [h('h2', 'Look at these again'), h('p.soft', 'Wrong answers are already back in your daily learning.'), miss.map(i => h('article.ask-card', h('p.ask', i.text), h('div.choices' + (longOptions(i.options) ? '.long' : ''), i.options.map((o, k) => h('div.choice' + (k === i.right ? '.right' : k === i.chosen ? '.wrong' : '.rest'), h('span.dot', LETTERS[k]), h('span', o)))), i.chosen == null && h('p.small.soft', 'Not answered'), i.explanation && h('p', { style: 'white-space:pre-line' }, i.explanation)))],
+    miss.length > 0 && [h('h2', 'Look at these again'), h('p.soft', 'Wrong answers are already back in your daily learning.'), miss.map(i => h('article.ask-card', h('p.ask', i.text), h('div.choices' + (longOptions(i.options) ? '.long' : ''), i.options.map((o, k) => h('div.choice' + (k === i.right ? '.right' : k === i.chosen ? '.wrong' : '.rest'), h('span.dot', LETTERS[k]), h('span', o)))), i.chosen == null && h('p.small.soft', 'Not answered'), i.explanation && h('p', { style: 'white-space:pre-line' }, i.explanation), helpRow(i, () => dispatchEvent(new Event('hashchange')))))],
     h('div.actions', btn('Back to today', () => location.hash = 'today', 'main'), t.kind === 'model' && btn('All tests', () => location.hash = 'tests'))];
 }
 
@@ -68,8 +70,8 @@ export async function tests(go) {
   const from = h('select', { onchange: () => { plan.from = from.value; update(); } }, [['all', `All approved questions (${c.all})`], ['unseen', `Only questions I have not met (${c.unseen})`], ['weak', `Only my weak ones (${c.weak})`]].map(([v, t]) => h('option', { value: v, selected: plan.from === v }, t)), c.exams.length > 0 && h('optgroup', { label: 'One past paper' }, c.exams.map(e => h('option', { value: String(e.id), selected: plan.from === String(e.id) }, `${e.title} (${e.count})`))));
   const pick = h('div.chips.wrap', c.subjects.map(s => { const b = btn(`${s.name} ${s.count}`, () => { plan.subjects.has(s.code) ? plan.subjects.delete(s.code) : plan.subjects.add(s.code); b.setAttribute('aria-pressed', plan.subjects.has(s.code)); update(); }, 'chip', { 'aria-pressed': String(plan.subjects.has(s.code)) }); return b; }));
   const custom = h('div', h('h2', 'How many'), sizes, field('Or your own number', num), h('h2', 'Subjects'), h('p.soft', 'Leave all unmarked for the balance of a real BCS paper.'), pick), sum = h('p'), start = btn('Start', null, 'main.wide');
-  const size = () => exam() ? exam().count : Math.min(plan.count, have()), minutes = () => +plan.time || Math.max(3, Math.round((exam()?.minutes ? exam().minutes : size() * .6)));
-  const update = () => { custom.hidden = !!exam(); time.placeholder = String(Math.max(3, Math.round(exam()?.minutes ?? size() * .6))); const n = size(); start.disabled = n < 5; sum.textContent = n < 5 ? 'At least 5 questions are needed. Choose more subjects or another source.' : `${n} questions in ${minutes()} minutes` + (plan.count > have() && !exam() ? `. Only ${have()} fit your choice.` : '.'); };
+  const size = () => exam() ? exam().count : Math.min(plan.count, have()), minutes = () => +plan.time || Math.max(3, Math.round(size() * .6));
+  const update = () => { custom.hidden = !!exam(); time.placeholder = String(Math.max(3, Math.round(size() * .6))); const n = size(); start.disabled = n < 5; sum.textContent = n < 5 ? 'At least 5 questions are needed. Choose more subjects or another source.' : `${n} questions in ${minutes()} minutes` + (plan.count > have() && !exam() ? `. Only ${have()} fit your choice.` : '.'); };
   start.addEventListener('click', act(async () => { const t = await api('testModel', { count: plan.count, minutes: minutes(), negative: plan.negative, from: plan.from, subjects: [...plan.subjects] }); location.hash = 'test/' + t.id; }));
   update();
   return [btn('‹ Back', () => location.hash = 'today', 'plain back'), h('h1', 'Model test'),

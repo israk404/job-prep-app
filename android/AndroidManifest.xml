@@ -9,7 +9,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <application android:name=".App" android:label="Job Prep" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:hardwareAccelerated="true" android:largeHeap="true" android:supportsRtl="true">
+    <application android:name=".App" android:label="Job Prep" android:icon="@mipmap/ic_launcher" android:allowBackup="true" android:fullBackupContent="@xml/google_copy" android:hardwareAccelerated="true" android:largeHeap="true" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|fontScale" android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -25,6 +25,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".PopActivity" android:exported="false" android:excludeFromRecents="true" android:launchMode="singleInstance" android:taskAffinity="com.israk.jobprep.pop" android:theme="@android:style/Theme.DeviceDefault.Light.Dialog.NoActionBar" />
+        <provider android:name=".ShareFile" android:authorities="com.israk.jobprep.share" android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".WorkService" android:exported="false" />
         <receiver android:name=".NudgeReceiver" android:exported="false">
             <intent-filter>

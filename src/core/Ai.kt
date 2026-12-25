@@ -15,67 +15,54 @@ enum class Trouble { NO_KEY, BAD_KEY, DAILY_LIMIT, BUSY, NO_MODEL, NO_CREDIT, NE
 
 class AiTrouble(val kind: Trouble, message: String) : Exception(message)
 
-data class Model(val provider: String, val name: String) {
-    override fun toString() = "$provider|$name"
-    companion object { fun of(s: String?): Model? = s?.split("|", limit = 2)?.takeIf { it.size == 2 && it[1].isNotBlank() }?.let { Model(it[0], it[1].trim()) } }
-}
-
-/** READ copies pages, LOOK reads doubtful questions again, FIRST and SECOND solve, JUDGE settles disagreements. */
-enum class Role { READ, LOOK, FIRST, SECOND, JUDGE }
-
 /** Keys live outside the database, so they never reach a backup. */
 interface KeyBox {
     fun get(provider: String): String?
     fun set(provider: String, key: String?)
 }
 
-class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> Instant, private val hosts: Map<String, String> = HOSTS, private val pace: Map<String, Long> = PACE) {
+/** One model as its company lists it today. */
+class Listed(val price: Price?)
+
+/** [hosts] and [patient] are only changed in tests, which talk to a pretend AI. */
+class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> Instant, private val hosts: Map<String, String> = emptyMap(), private val patient: Boolean = true) {
     @Volatile var stop = false
     private val lastCall = HashMap<String, Long>()
 
-    companion object {
-        val PROVIDERS = listOf("gemini", "gemini_paid", "openrouter", "openai", "anthropic")
-        val HOSTS = mapOf(
-            "gemini" to "https://generativelanguage.googleapis.com/v1beta/models/",
-            "gemini_paid" to "https://generativelanguage.googleapis.com/v1beta/models/",
-            "openrouter" to "https://openrouter.ai/api/v1/chat/completions",
-            "openai" to "https://api.openai.com/v1/chat/completions",
-            "anthropic" to "https://api.anthropic.com/v1/chat/completions"
-        )
-        /** Least time between two requests, to stay inside per-minute limits. */
-        val PACE = mapOf("gemini" to 7000L)
-        const val LITE = "gemini-3.5-flash-lite"
-        const val FLASH = "gemini-3.8-flash"
-        private val PRICES = mapOf(
-            LITE to Price(0.30, 2.50), FLASH to Price(1.50, 7.50),
-            "gpt-6-luna" to Price(0.10, 0.50), "claude-haiku-5.5" to Price(0.10, 0.50), "claude-haiku-5-5" to Price(0.10, 0.50)
-        )
-        /** Unknown models are counted at a high price, so the monthly limit still protects. */
-        fun price(m: Model): Price = if (m.provider == "gemini") Price(0.0, 0.0) else PRICES[m.name.substringAfter('/')] ?: Price(3.0, 15.0)
-        const val DEFAULT_LIMIT = 3.0
-    }
+    companion object { const val DEFAULT_LIMIT = 3.0 }
 
     fun setting(name: String): String? = db.one("SELECT value FROM setting WHERE name = ?", name) { it.text(0) }
 
-    fun has(provider: String): Boolean = !keys.get(provider).isNullOrBlank()
+    /** The newest list of models: the app's own, or the one the person added later. */
+    @Volatile var data: AiData = AiData.BUILT_IN
+        private set
+
+    fun reload() {
+        val own = setting("ai.data")?.let { runCatching { AiData.parse(it) }.getOrNull() }
+        data = if (own != null && own.date >= AiData.BUILT_IN.date) own else AiData.BUILT_IN
+    }
+
+    init { reload() }
+
+    private fun company(id: String): Company = data.company(id) ?: throw AiTrouble(Trouble.OTHER, "The company $id is not known.")
+    private fun address(id: String) = hosts[id] ?: company(id).address
+
+    fun price(m: Model): Price = data.price(m)
+    fun free(m: Model): Boolean = data.company(m.provider)?.free == true
+
+    fun has(provider: String): Boolean = data.company(provider) != null && !keys.get(provider).isNullOrBlank()
 
     fun model(role: Role): Model? = Model.of(setting("model.$role"))?.takeIf { has(it.provider) } ?: usual(role)
 
-    private fun usual(role: Role): Model? {
-        val google = when { has("gemini_paid") -> "gemini_paid"; has("gemini") -> "gemini"; else -> null }
-        val lite = google?.let { Model(it, LITE) } ?: if (has("openrouter")) Model("openrouter", "google/$LITE") else null
-        val flash = google?.let { Model(it, FLASH) } ?: if (has("openrouter")) Model("openrouter", "google/$FLASH") else null
-        val luna = if (has("openrouter")) Model("openrouter", "openai/gpt-6-luna") else if (has("openai")) Model("openai", "gpt-6-luna") else null
-        val haiku = if (has("openrouter")) Model("openrouter", "anthropic/claude-haiku-5.5") else if (has("anthropic")) Model("anthropic", "claude-haiku-5-5") else null
-        val order = listOfNotNull(lite, luna, haiku, flash)
-        val first = order.firstOrNull() ?: return null
-        val second = order.drop(1).firstOrNull()
-        return when (role) {
-            Role.READ, Role.FIRST -> first
-            Role.LOOK, Role.SECOND -> second
-            Role.JUDGE -> (listOfNotNull(flash) + order.drop(2)).firstOrNull { it != first && it != second }
-        }
+    /** The first choice there is a key for. Whoever gives a second opinion must be another AI. */
+    private fun usual(role: Role, from: AiData = data): Model? {
+        val all = from.candidates(role, ::has)
+        val busy = when (role) { Role.READ, Role.FIRST -> emptyList(); Role.LOOK -> listOf(Role.READ); Role.SECOND -> listOf(Role.FIRST); Role.JUDGE -> listOf(Role.FIRST, Role.SECOND) }.mapNotNull { if (from === data) model(it) else usual(it, from) }.map { it.base }
+        return all.firstOrNull { it.base !in busy }
     }
+
+    /** Which AI would do a job if [other] were the list in use. */
+    fun planned(role: Role, other: AiData): Model? = usual(role, other)
 
     fun spentThisMonth(): Double {
         val zone = ZoneId.systemDefault()
@@ -85,20 +72,24 @@ class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> In
 
     fun monthlyLimit(): Double = setting("limit")?.toDoubleOrNull() ?: DEFAULT_LIMIT
 
-    /** Sends one request and records what it cost. Waits and tries again when the service is busy. */
-    fun ask(model: Model, purpose: String, prompt: String, images: List<ByteArray> = emptyList(), fine: Boolean = true): String {
+    /**
+     * Sends one request and records what it cost. Waits and tries again when the service is busy.
+     * [single]: the person waits for this single answer, so pausing the import does not stop it. [from]: the list of models to go by.
+     */
+    fun ask(model: Model, purpose: String, prompt: String, images: List<ByteArray> = emptyList(), fine: Boolean = true, single: Boolean = false, from: AiData = data): String {
         val key = keys.get(model.provider)?.trim()?.ifEmpty { null } ?: throw AiTrouble(Trouble.NO_KEY, "No key for ${model.provider}.")
-        val price = price(model)
+        val price = from.price(model)
         val likely = price.cost(prompt.length / 2L + images.size * 1200L, 3000)
         if (likely > 0 && !Budget.allowed(spentThisMonth(), likely, monthlyLimit()))
             throw AiTrouble(Trouble.BUDGET, "This month's limit of $${"%.2f".format(monthlyLimit())} is reached.")
-        val google = model.provider.startsWith("gemini")
-        val base = hosts.getValue(model.provider)
+        val google = company(model.provider).google
+        val base = address(model.provider)
         val url = if (google) base + model.name + ":generateContent" else base
-        val body = if (google) googleBody(prompt, images, fine) else openBody(model, prompt, images)
+        val body = extended(if (google) googleBody(prompt, images, fine) else openBody(model, prompt, images), from.fields(model)).toString()
         var wait = 5000L
-        for (attempt in 1..4) {
-            keepPace(model.provider)
+        val tries = if (single) 2 else 4
+        for (attempt in 1..tries) {
+            keepPace(model.provider, single)
             val (code, answer) = try { post(url, body, if (google) "x-goog-api-key" to key else "Authorization" to "Bearer $key") } catch (e: IOException) { 0 to (e.message ?: "") }
             if (code == 200) return read(model, purpose, answer, price)
             val message = errorText(answer)
@@ -106,44 +97,57 @@ class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> In
                 code == 429 && Regex("per ?day", RegexOption.IGNORE_CASE).containsMatchIn(answer) -> throw AiTrouble(Trouble.DAILY_LIMIT, "The free limit for ${model.name} is used up for today.")
                 code == 401 || code == 403 || (code == 400 && answer.contains("API key", true)) -> throw AiTrouble(Trouble.BAD_KEY, "${model.provider} refused the key: $message")
                 code == 402 -> throw AiTrouble(Trouble.NO_CREDIT, "No credit left at ${model.provider}.")
-                code == 404 || (code == 400 && Regex("model", RegexOption.IGNORE_CASE).containsMatchIn(message)) -> throw AiTrouble(Trouble.NO_MODEL, "${model.name} is not available with this key: $message")
+                code == 404 -> throw AiTrouble(Trouble.NO_MODEL, "${model.name} is no longer offered. Update the AI models in Settings. ($message)")
+                code == 400 && Regex("model", RegexOption.IGNORE_CASE).containsMatchIn(message) -> throw AiTrouble(Trouble.NO_MODEL, "${model.name} does not accept this request. Update the AI models in Settings. ($message)")
                 code in 400..499 && code != 429 && code != 408 -> throw AiTrouble(Trouble.OTHER, "${model.name} refused the request ($code): $message")
-                attempt == 4 -> throw if (code == 0) AiTrouble(Trouble.NETWORK, "No connection to ${model.provider}.") else AiTrouble(Trouble.BUSY, "${model.name} is too busy now ($code).")
+                attempt == tries -> throw if (code == 0) AiTrouble(Trouble.NETWORK, "No connection to ${model.provider}.") else AiTrouble(Trouble.BUSY, "${model.name} is too busy now ($code).")
             }
             val asked = Regex("\"retryDelay\"\\s*:\\s*\"(\\d+)").find(answer)?.groupValues?.get(1)?.toLongOrNull()?.times(1000)
-            rest(minOf(asked ?: wait, 65_000L))
+            rest(minOf(asked ?: wait, if (single) 9_000L else 65_000L), single)
             wait *= 3
         }
         throw AiTrouble(Trouble.BUSY, "${model.name} did not answer.")
     }
 
-    private fun keepPace(provider: String) {
-        val gap = pace[provider] ?: 0L
+    private fun keepPace(provider: String, single: Boolean) {
+        val gap = (company(provider).wait * 1000).toLong()
         val since = System.currentTimeMillis() - (synchronized(lastCall) { lastCall[provider] } ?: 0L)
-        if (since < gap) rest(gap - since)
-        if (stop) throw AiTrouble(Trouble.STOPPED, "Paused.")
+        if (since < gap) rest(gap - since, single)
+        if (stop && !single) throw AiTrouble(Trouble.STOPPED, "Paused.")
         synchronized(lastCall) { lastCall[provider] = System.currentTimeMillis() }
     }
 
-    private fun rest(ms: Long) {
-        val end = System.currentTimeMillis() + if (pace.isEmpty()) minOf(ms, 20) else ms
+    private fun rest(ms: Long, single: Boolean) {
+        val end = System.currentTimeMillis() + if (patient) ms else minOf(ms, 20)
         while (System.currentTimeMillis() < end) {
-            if (stop) throw AiTrouble(Trouble.STOPPED, "Paused.")
+            if (stop && !single) throw AiTrouble(Trouble.STOPPED, "Paused.")
             Thread.sleep(minOf(200L, maxOf(1L, end - System.currentTimeMillis())))
         }
     }
 
     private fun b64(b: ByteArray) = Base64.getEncoder().encodeToString(b)
 
-    private fun googleBody(prompt: String, images: List<ByteArray>, fine: Boolean): String = buildJsonObject {
+    /** Adds the extra fields a model needs. null takes a field away, objects are joined. */
+    private fun extended(body: JsonObject, more: JsonObject?): JsonObject {
+        if (more == null) return body
+        val out = LinkedHashMap<String, JsonElement>(body)
+        for ((k, v) in more) {
+            val name = if (k == "generationConfig") "generation_config" else k
+            val had = out[name]
+            if (v is JsonNull) out.remove(name) else out[name] = if (v is JsonObject && had is JsonObject) extended(had, v) else v
+        }
+        return JsonObject(out)
+    }
+
+    private fun googleBody(prompt: String, images: List<ByteArray>, fine: Boolean): JsonObject = buildJsonObject {
         putJsonArray("contents") { addJsonObject { putJsonArray("parts") {
             images.forEach { i -> addJsonObject { putJsonObject("inline_data") { put("mime_type", "image/jpeg"); put("data", b64(i)) } } }
             addJsonObject { put("text", prompt) }
         } } }
         if (images.isNotEmpty()) putJsonObject("generation_config") { put("media_resolution", if (fine) "MEDIA_RESOLUTION_HIGH" else "MEDIA_RESOLUTION_MEDIUM") }
-    }.toString()
+    }
 
-    private fun openBody(model: Model, prompt: String, images: List<ByteArray>): String = buildJsonObject {
+    private fun openBody(model: Model, prompt: String, images: List<ByteArray>): JsonObject = buildJsonObject {
         put("model", model.name)
         put(if (model.provider == "openai") "max_completion_tokens" else "max_tokens", 16000)
         if (model.provider == "openrouter") putJsonObject("usage") { put("include", true) }
@@ -151,7 +155,7 @@ class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> In
             images.forEach { i -> addJsonObject { put("type", "image_url"); putJsonObject("image_url") { put("url", "data:image/jpeg;base64," + b64(i)) } } }
             addJsonObject { put("type", "text"); put("text", prompt) }
         } } }
-    }.toString()
+    }
 
     private fun post(url: String, body: String, auth: Pair<String, String>): Pair<Int, String> {
         val c = URL(url).openConnection() as HttpURLConnection
@@ -165,9 +169,44 @@ class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> In
         } finally { c.disconnect() }
     }
 
+    private fun get(url: String, headers: Map<String, String>): Pair<Int, String> {
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 15_000; c.readTimeout = 40_000
+            headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+            val code = c.responseCode
+            return code to ((if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: "")
+        } finally { c.disconnect() }
+    }
+
+    /**
+     * Every model a company offers today. Asking for the list costs nothing.
+     * null when it cannot be asked: there is no key, no connection, or the company has no such list.
+     */
+    fun catalog(of: String): Map<String, Listed>? {
+        val id = if (of == "google") (if (has("gemini_paid")) "gemini_paid" else "gemini") else of
+        val key = keys.get(id)?.trim()?.ifEmpty { null }
+        if (key == null && id != "openrouter") return null
+        val base = address(id)
+        val (url, headers) = when {
+            company(id).google -> base.trimEnd('/') + "?pageSize=1000" to mapOf("x-goog-api-key" to key!!)
+            id == "anthropic" -> base.replace("/chat/completions", "") + "/models?limit=1000" to mapOf("x-api-key" to key!!, "anthropic-version" to "2023-06-01")
+            else -> base.replace("/chat/completions", "") + "/models" to if (key == null) emptyMap() else mapOf("Authorization" to "Bearer $key")
+        }
+        val (code, answer) = try { get(url, headers) } catch (e: IOException) { return null }
+        val r = if (code == 200) runCatching { Json.parseToJsonElement(answer).jsonObject }.getOrNull() else null
+        val list = r?.get(if (company(id).google) "models" else "data") as? JsonArray ?: return null
+        return list.mapNotNull { it as? JsonObject }.mapNotNull { m ->
+            val name = (if (company(id).google) m["name"].text()?.removePrefix("models/") else m["id"].text()) ?: return@mapNotNull null
+            val p = m["pricing"] as? JsonObject
+            val input = p?.get("prompt").text()?.toDoubleOrNull(); val output = p?.get("completion").text()?.toDoubleOrNull()
+            name to Listed(if (id == "openrouter" && input != null && output != null && input >= 0) Price(input * 1e6, output * 1e6) else null)
+        }.toMap().ifEmpty { null }
+    }
+
     private fun read(model: Model, purpose: String, answer: String, price: Price): String {
         val r = runCatching { Json.parseToJsonElement(answer).jsonObject }.getOrNull() ?: throw AiTrouble(Trouble.OTHER, "${model.name} sent an unreadable reply.")
-        val google = model.provider.startsWith("gemini")
+        val google = company(model.provider).google
         val u = r[if (google) "usageMetadata" else "usage"] as? JsonObject
         val input = u?.get(if (google) "promptTokenCount" else "prompt_tokens").int() ?: 0
         val output = if (google) (u?.get("candidatesTokenCount").int() ?: 0) + (u?.get("thoughtsTokenCount").int() ?: 0) else u?.get("completion_tokens").int() ?: 0

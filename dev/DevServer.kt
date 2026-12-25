@@ -10,11 +10,13 @@ import java.time.Instant
 import java.util.concurrent.Executors
 
 /** SQLite on a computer. Query values are bound as text, exactly as Android does it. */
-class JdbcDb(file: String) : Db {
-    private val c: Connection = DriverManager.getConnection("jdbc:sqlite:$file")
-    private var depth = 0
-    init { c.createStatement().use { it.execute("PRAGMA synchronous = OFF") } }
+class JdbcDb(questions: File, progress: File) : Db {
+    private val c: Connection = DriverManager.getConnection("jdbc:sqlite:${questions.path}")
+    private var depth = 0; private var broken = false
+    init { c.createStatement().use { it.execute("PRAGMA synchronous = OFF"); it.execute("ATTACH DATABASE '${progress.path}' AS me"); it.execute("PRAGMA me.synchronous = OFF") } }
+    // Like Android: the values of a question arrive as text, and none may be missing.
     private fun bind(p: PreparedStatement, a: Array<out Any?>, asText: Boolean) = a.forEachIndexed { i, v ->
+        check(v != null || !asText) { "Android cannot ask for a missing value." }
         when { v == null -> p.setObject(i + 1, null); asText -> p.setString(i + 1, v.toString()); v is Double -> p.setDouble(i + 1, v); v is Number -> p.setLong(i + 1, v.toLong()); else -> p.setString(i + 1, v.toString()) }
     }
     @Synchronized override fun run(sql: String, vararg args: Any?) { c.prepareStatement(sql).use { bind(it, args, false); it.execute() } }
@@ -31,9 +33,12 @@ class JdbcDb(file: String) : Db {
         return out
     }
     @Synchronized override fun <T> together(block: () -> T): T {
-        if (depth++ == 0) run("BEGIN")
+        if (depth++ == 0) { run("BEGIN"); broken = false }
         var ok = false
-        try { return block().also { ok = true } } finally { if (--depth == 0) run(if (ok) "COMMIT" else "ROLLBACK") }
+        try { return block().also { ok = true } } finally {
+            if (!ok) broken = true
+            if (--depth == 0) { run(if (broken) "ROLLBACK" else "COMMIT"); check(!ok || !broken) { "A part of this change failed, so Android would undo all of it." } }
+        }
     }
 }
 
@@ -43,6 +48,8 @@ class Folder(private val dir: File) : Files, Shelf {
     override fun read(name: String): ByteArray? = File(dir, name).takeIf { it.isFile }?.readBytes()
     override fun delete(name: String) { File(dir, name).delete() }
     override fun list(): List<String> = dir.list().orEmpty().toList()
+    override fun size(name: String) = File(dir, name).length()
+    override fun append(name: String, at: Long, bytes: ByteArray) = java.io.RandomAccessFile(File(dir, name), "rw").use { it.setLength(at); it.seek(at); it.write(bytes) }
 }
 
 class PlainKeys : KeyBox {
@@ -54,11 +61,11 @@ class PlainKeys : KeyBox {
 /** Puts the app together the way the phone does. */
 fun app(dir: File, ai: String?, now: () -> Instant = { Instant.now() }, keys: KeyBox = PlainKeys(), outside: Shelf? = null): Api {
     dir.mkdirs()
-    val db = JdbcDb(File(dir, "app.db").path)
+    val db = JdbcDb(File(dir, "app.db"), File(dir, "progress.db"))
     Schema.prepare(db)
     val store = Store(db, now)
-    val hosts = if (ai == null) Ai.HOSTS else Ai.PROVIDERS.associateWith { if (it.startsWith("gemini")) "$ai/google/" else "$ai/open/$it" }
-    return Api(store, Ai(db, keys, now, hosts, if (ai == null) Ai.PACE else emptyMap()), keys, Folder(File(dir, "pictures")), Keeper(store, Folder(File(dir, "backups")), { outside }))
+    val hosts = if (ai == null) emptyMap() else AiData.KNOWN.map { it.id }.plus("extra").associateWith { if (it.startsWith("gemini")) "$ai/google/" else "$ai/open/$it" }
+    return Api(store, Ai(db, keys, now, hosts, ai == null), keys, Folder(File(dir, "pictures")), Folder(File(dir, "papers")), Keeper(store, Folder(File(dir, "backups")), { outside }, Folder(File(dir, "cloud"))), Words { File("data/bangla-words.txt").readLines() })
 }
 
 /** Runs the real app in a computer's browser: DevServer <data folder> <web folder> <port> [address of a pretend AI] */
@@ -72,6 +79,7 @@ fun main(a: Array<String>) {
     fun HttpExchange.send(code: Int, type: String, b: ByteArray) { responseHeaders.add("Content-Type", type); responseHeaders.add("Cache-Control", "no-store"); sendResponseHeaders(code, if (b.isEmpty()) -1 else b.size.toLong()); responseBody.use { it.write(b) } }
     s.createContext("/api/") { x -> x.send(200, "application/json", api.answer(x.requestURI.path.removePrefix("/api/"), x.requestBody.readBytes().toString(Charsets.UTF_8)).toByteArray()) }
     s.createContext("/pictures/") { x -> File(dir, "pictures/" + File(x.requestURI.path).name).let { if (it.isFile) x.send(200, "image/jpeg", it.readBytes()) else x.send(404, "text/plain", ByteArray(0)) } }
+    s.createContext("/papers/") { x -> File(dir, "papers/" + File(x.requestURI.path).name).let { if (it.isFile) x.send(200, "application/pdf", it.readBytes()) else x.send(404, "text/plain", ByteArray(0)) } }
     s.createContext("/") { x ->
         val f = File(web, x.requestURI.path.trimStart('/').ifEmpty { "index.html" })
         val type = when (f.extension) { "html" -> "text/html; charset=utf-8"; "js", "mjs" -> "text/javascript; charset=utf-8"; "css" -> "text/css; charset=utf-8"; "wasm" -> "application/wasm"; "svg" -> "image/svg+xml"; "woff2" -> "font/woff2"; else -> "application/octet-stream" }

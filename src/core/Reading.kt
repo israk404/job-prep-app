@@ -10,14 +10,14 @@ sealed interface PrintedKey {
     data object Missing : PrintedKey
 }
 
-data class ExamHeading(val name: String, val post: String?, val year: Int?, val date: String?, val minutes: Int?, val marks: Int?)
+data class ExamHeading(val name: String, val post: String? = null, val year: Int? = null)
 
 data class ReadQuestion(
     val number: Int?, val question: String, val options: List<String>, val key: PrintedKey,
     val explanation: String?, val needsPicture: Boolean, val written: Boolean
 )
 
-data class ReadPage(val heading: ExamHeading?, val book: String?, val bookPage: Int?, val questions: List<ReadQuestion>)
+data class ReadPage(val heading: ExamHeading?, val questions: List<ReadQuestion>)
 
 /** The instructions sent with a page, and how the reply is understood. */
 object Reading {
@@ -34,9 +34,9 @@ Write fractions as 2/3 and powers as x². Keep Bangla digits as Bangla digits.
 "x" is the printed explanation. Copy it if it is 60 words or fewer; if it is longer, give its key facts in at most 50 words, using only what is printed. Use null if there is none.
 "pic" is true only if the question cannot be answered without a drawing, chart or picture.
 "written" is true for a written-exam question that has no options.
-"exam" describes the exam heading if this page shows one, otherwise null.
+"exam" is the exam these questions come from, if the page shows its heading, otherwise null. "name" is the exam or office, such as "৪৪তম বিসিএস প্রিলিমিনারি" or "খাদ্য অধিদপ্তর". "post" is the job, such as "উপ-খাদ্য পরিদর্শক", or null. "year" is the year of the exam. Never give the name of a book, publisher, coaching centre or website.
 Return only JSON:
-{"exam":{"name":"","post":null,"year":2024,"date":null,"minutes":null,"marks":null},"book":null,"page":null,"questions":[{"n":12,"q":"","o":["","","",""],"key":"ক","x":null,"pic":false,"written":false}]}
+{"exam":{"name":"","post":null,"year":2024},"questions":[{"n":12,"q":"","o":["","","",""],"key":"ক","x":null,"pic":false,"written":false}]}
 """.trim()
 
     val prompt = FROM_IMAGES + rules
@@ -83,13 +83,13 @@ Return only JSON: {"questions":[{"n":1,"q":"","o":["","","",""],"x":null}]}
                 needsPicture = q["pic"].yes(), written = q["written"].yes() && options.isEmpty()
             )
         }
-        return ReadPage((root["exam"] as? JsonObject)?.let(::heading), root["book"].text()?.ifBlank { null }, root["page"].int(), questions)
+        return ReadPage((root["exam"] as? JsonObject)?.let(::heading), questions)
     }
 
     fun heading(e: JsonObject): ExamHeading? {
         val name = e["name"].text()?.trim().orEmpty()
         if (name.isEmpty()) return null
-        return ExamHeading(name, e["post"].text()?.ifBlank { null }, e["year"].int(), e["date"].text()?.ifBlank { null }, e["minutes"].int(), e["marks"].int())
+        return ExamHeading(name, e["post"].text()?.trim()?.ifEmpty { null }?.takeIf { it != name }, e["year"].int()?.takeIf { it in 1950..2100 })
     }
 
     fun key(printed: String?): PrintedKey {

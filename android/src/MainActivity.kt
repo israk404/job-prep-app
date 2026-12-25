@@ -23,6 +23,7 @@ import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.util.Base64
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
@@ -36,12 +37,14 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import com.israk.jobprep.core.Reading
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
@@ -61,7 +64,13 @@ class MainActivity : Activity() {
     private var goingTo: String? = null       // the screen a reminder or the widget asked for
     private val trouble = StringBuilder()
 
-    private companion object { const val PICK = 1; const val SHOOT = 2; const val FOLDER = 3; const val COPY = 4 }
+    private companion object {
+        const val PICK = 1; const val SHOOT = 2; const val FOLDER = 3; const val COPY = 4; const val SENT = 5
+        const val DRIVE = "com.google.android.apps.docs"
+        val APPS = mapOf("chatgpt" to "com.openai.chatgpt", "claude" to "com.anthropic.claude", "gemini" to "com.google.android.apps.bard")
+        /** Where the same AI is found in the browser. Gemini takes no text from a link, so there it has to be pasted. */
+        val PAGES = mapOf("chatgpt" to "https://chatgpt.com/?q=%s", "claude" to "https://claude.ai/new?q=%s", "gemini" to "https://gemini.google.com/app")
+    }
 
     override fun onCreate(state: Bundle?) {
         val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -131,11 +140,56 @@ class MainActivity : Activity() {
 
     private fun report(title: String, text: String) {
         AlertDialog.Builder(this).setTitle(title).setMessage(text)
-            .setPositiveButton("Copy") { _, _ -> (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip = ClipData.newPlainText("Job Prep", "$title\n$text") }
+            .setPositiveButton("Copy") { _, _ -> copy("$title\n$text") }
             .setNegativeButton("Close", null).show()
     }
 
+    // ---- other apps ----
+
+    private val clipboard get() = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    private fun copy(text: String) { clipboard.primaryClip = ClipData.newPlainText("Job Prep", text) }
+
+    /** What another app gets: some text, or a file it may read once. */
+    private fun parcel(type: String, text: String?, file: Uri?, title: String): Intent = Intent(Intent.ACTION_SEND).setType(type).apply {
+        if (text != null) putExtra(Intent.EXTRA_TEXT, text)
+        if (file != null) { putExtra(Intent.EXTRA_STREAM, file); putExtra(Intent.EXTRA_SUBJECT, title); putExtra(Intent.EXTRA_TITLE, title); clipData = ClipData.newUri(contentResolver, title, file); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    }
+
+    private fun opens(intent: Intent): Boolean = try { startActivity(intent); true } catch (e: ActivityNotFoundException) { false } catch (e: SecurityException) { false }
+
+    /** Hands a question to another AI app. The text is copied as well, because not every app takes over what it is sent. */
+    private fun askAi(app: String, text: String, picture: ByteArray?): String {
+        copy(text)
+        val words = parcel("text/plain", text, null, "Question")
+        val all = picture?.let { parcel("image/jpeg", text, ShareFile.offer(this, "question.jpg", it), "Question") }
+        APPS[app]?.let { p ->
+            if (all != null && opens(Intent(all).setPackage(p))) return "app"
+            if (opens(Intent(words).setPackage(p))) return "app"
+            if (opens(Intent(Intent.ACTION_VIEW, Uri.parse(PAGES.getValue(app).replace("%s", Uri.encode(text)))))) return "web"
+        }
+        startActivity(Intent.createChooser(all ?: words, "Ask with"))
+        return "other"
+    }
+
+    /** Opens Google Drive's own save screen with a fresh backup. No account and no permission of this app is involved. */
+    private fun sendBackup(id: Int, name: String, bytes: ByteArray) {
+        val send = parcel("application/zip", null, ShareFile.offer(this, name, bytes), name)
+        waiting?.let { ok(it, JsonNull) }
+        waiting = id
+        try { startActivityForResult(Intent(send).setPackage(DRIVE), SENT) } catch (e: ActivityNotFoundException) {
+            waiting = null
+            startActivity(Intent.createChooser(send, "Save the backup"))
+            ok(id, JsonPrimitive("other"))
+        }
+    }
+
+    /** True or false when the phone tells whether its backup to the Google account is on, else null. */
+    private fun phoneBackup(): Boolean? = try { Settings.Secure.getInt(contentResolver, "backup_enabled") == 1 } catch (e: Exception) { null }
+
     // ---- talking with the screens ----
+
+    /** One value out of what a screen sent along. */
+    private fun word(args: String, name: String): String? = Json.parseToJsonElement(args).jsonObject[name]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
 
     private fun answer(id: Int, json: String) = runOnUiThread { if (!isDestroyed) web.evaluateJavascript("phoneAnswer($id,$json)", null) }
     private fun ok(id: Int, value: JsonElement) = answer(id, buildJsonObject { put("ok", value) }.toString())
@@ -163,6 +217,14 @@ class MainActivity : Activity() {
                     "askOverlay" -> { page(Settings.ACTION_MANAGE_OVERLAY_PERMISSION); ok(id, JsonNull) }
                     "testNotice" -> { Nudger.test(app); ok(id, JsonNull) }
                     "pinWidget" -> { AppWidgetManager::class.java.getMethod("requestPinAppWidget", ComponentName::class.java, Bundle::class.java, PendingIntent::class.java).invoke(AppWidgetManager.getInstance(this@MainActivity), ComponentName(this@MainActivity, DayWidget::class.java), null, null); ok(id, JsonNull) }
+                    "askAi" -> ok(id, JsonPrimitive(askAi(word(args, "app").orEmpty(), word(args, "text").orEmpty(), word(args, "image")?.let { Base64.decode(it, Base64.DEFAULT) })))
+                    "copy" -> { copy(word(args, "text").orEmpty()); ok(id, JsonNull) }
+                    "paste" -> ok(id, JsonPrimitive(clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()))
+                    "backupState" -> ok(id, buildJsonObject { put("google", JsonPrimitive(phoneBackup())); put("folder", JsonPrimitive(app.folder?.let { "your folder “" + ChosenFolder.title(it) + "”" } ?: "Download, Job Prep")) })
+                    "sendBackup" -> workers.execute {
+                        try { val (name, bytes) = app.api.keeper.fresh(); runOnUiThread { try { sendBackup(id, name, bytes) } catch (e: Exception) { waiting = null; failed(id, e.message ?: "The backup could not be handed over.") } } }
+                        catch (e: Exception) { failed(id, e.message ?: "The backup could not be made.") }
+                    }
                     "pickFolder" -> window(id, FOLDER, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
                     "saveCopy" -> workers.execute {
                         try {
@@ -220,6 +282,7 @@ class MainActivity : Activity() {
                 if (!good && p != null) try { contentResolver.delete(p, null, null) } catch (e: Exception) { }
                 chosen?.onReceiveValue(if (good && p != null) arrayOf(p) else null); chosen = null
             }
+            SENT -> { val id = waiting ?: return; waiting = null; ok(id, JsonPrimitive("drive")) }
             FOLDER, COPY -> {
                 val id = waiting ?: return
                 waiting = null
@@ -233,7 +296,7 @@ class MainActivity : Activity() {
                             if (app.api.store.setting("lastBackup") != null) app.api.keeper.save()?.let { return@execute failed(id, it) }
                         } else {
                             val bytes = app.api.keeper.newest()!!.second
-                            (contentResolver.openOutputStream(uri) ?: throw IllegalStateException("The place you chose does not accept files.")).use { it.write(bytes) }
+                            (contentResolver.rewrite(uri) ?: throw IllegalStateException("The place you chose does not accept files.")).use { it.write(bytes) }
                         }
                         ok(id, JsonPrimitive(true))
                     } catch (e: Exception) { failed(id, e.message ?: "This did not work.") }
@@ -281,6 +344,7 @@ class MainActivity : Activity() {
             val body: InputStream? = if (url.host != "jobprep.local") null else try {
                 when {
                     path.startsWith("pictures/") -> app.pictures.file(path).takeIf(File::isFile)?.inputStream()
+                    path.startsWith("papers/") -> app.papers.file(path).takeIf(File::isFile)?.inputStream()
                     path.startsWith("inbox/") -> app.inbox.file(path).takeIf(File::isFile)?.inputStream()
                     path.contains("..") -> null
                     else -> assets.open("web/$path")

@@ -1,8 +1,7 @@
 // Gets photos and PDF pages ready on the phone itself: cutting, offline reading, comparing. No AI is used here.
 import { api, base64 } from './phone.js';
-import { openPdf } from './pdf.js';
 
-const MANY = 12;            // above this, only part of each page is read offline, to save time
+const MANY = 30;            // above this, only part of each page is read offline, to save time
 let readers = null;
 
 async function reader() {
@@ -72,40 +71,43 @@ export async function sha256(bytes) {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** files: [{file, sha}]. Calls tell({done, total}) as pages get ready. Returns problems, one line each. */
-export async function prepare(files, tell, stopped) {
-  const problems = [], opened = [];
-  let total = 0;
-  for (const f of files) {
-    const pdf = f.file.type === 'application/pdf' || /\.pdf$/i.test(f.file.name);
-    if (!pdf) { opened.push({ ...f, count: 1 }); total++; continue; }
-    try { const doc = await openPdf(new Uint8Array(await f.file.arrayBuffer())); opened.push({ ...f, doc, count: doc.pages }); total += doc.pages; }
-    catch (e) { problems.push(e.message === 'locked' ? `${f.file.name} is locked with a password.` : e.message === 'damaged' ? `${f.file.name} could not be opened.` : `${f.file.name}: ${e.message}`); }
-  }
-  if (!total) return problems;
-  const quick = total > MANY, batch = await api('batch');
+/**
+ * Gets photos and chosen PDF pages ready. work: [{file, sha}] for a photo, [{pdf, name, pages, open}] for pages of a PDF.
+ * Calls tell({done, total}) as pages get ready, and stops after the current page when stopped() is true.
+ * Returns the problems, one line each, and the work that is left.
+ */
+export async function prepare(work, tell, stopped) {
+  const problems = [], left = [], total = work.reduce((n, w) => n + (w.pages?.length ?? 1), 0), quick = total > MANY, batch = await api('batch');
   let done = 0;
   tell({ done, total });
-  for (const f of opened) {
-    const file = await api('file', { sha: f.sha, name: f.file.name, kind: f.doc ? 'pdf' : 'image', pages: f.count }), ids = { batch, file };
-    for (let no = 1; no <= f.count && !stopped(); no++) {
-      try {
-        if (!f.doc) { const c = await decodePhoto(f.file); await storePicture(c, grey(c), ids, no, quick); }
-        else {
-          const text = f.doc.text(no), v = f.doc.size(no);
-          if (await api('usable', { text })) await api('page', { ...ids, no, part: 0, mode: 'text', whole: true, text, lines: f.doc.lines(no), images: [await base64(await jpeg(f.doc.draw(no, 1000), .75))] });
-          else {
-            const c = f.doc.draw(no, v.w > v.h ? 2000 : 1500), g = grey(c);
-            if (g.dark > .002) await storePicture(c, g, ids, no, quick);   // empty pages are left out
-          }
+  for (const w of work) {
+    if (stopped()) { left.push(w); continue; }
+    try {
+      if (!w.pdf) {
+        const c = await decodePhoto(w.file), file = await api('file', { sha: w.sha, name: w.file.name, kind: 'image', pages: 1 });
+        await storePicture(c, grey(c), { batch, file }, 1, quick);
+      } else {
+        const doc = await w.open();
+        for (const [i, no] of w.pages.entries()) {
+          if (stopped()) { left.push({ ...w, pages: w.pages.slice(i) }); break; }
+          try { await storePdfPage(doc, no, { batch, file: w.pdf }, quick); } catch (e) { problems.push(`${w.name}, page ${no}: ${e.message}`); }
+          tell({ done: ++done, total });
         }
-      } catch (e) { problems.push(`${f.file.name}${f.doc ? ', page ' + no : ''}: ${e.message}`); }
-      tell({ done: ++done, total });
-    }
-    f.doc?.close();
+        continue;
+      }
+    } catch (e) { problems.push(`${w.file?.name ?? w.name}: ${e.message}`); }
+    tell({ done: ++done, total });
   }
   await rest();
-  return problems;
+  return { problems, left };
+}
+
+async function storePdfPage(doc, no, ids, quick) {
+  const text = doc.text(no), v = doc.size(no);
+  // The start of the next page goes along, so a question that runs over the page break can be finished.
+  if (await api('usable', { text })) return api('page', { ...ids, no, part: 0, mode: 'text', whole: true, text, next: no < doc.pages ? doc.text(no + 1).slice(0, 500) : null, lines: doc.lines(no), images: [await base64(await jpeg(doc.draw(no, 1000), .75))] });
+  const c = doc.draw(no, v.w > v.h ? 2000 : 1500), g = grey(c);
+  if (g.dark > .002) await storePicture(c, g, ids, no, quick); else await api('leaf', { file: ids.file, no });   // an empty page
 }
 
 // ---- pictures of single questions ----

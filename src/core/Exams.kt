@@ -30,7 +30,7 @@ object Exams {
                 val startsNamedExam = !headingUsed && (if (restart >= 0) i == restart else n == null || !continues)
                 if (startsNamedExam) {
                     headingUsed = true
-                    if (groups.isNotEmpty() && sameExam(groups.last().first, page.heading) && continues) groups.last().second += p to i
+                    if (groups.isNotEmpty() && goesOn(groups.last().first, page.heading) && continues) groups.last().second += p to i
                     else { groups += page.heading to mutableListOf(p to i); top = null; low.clear() }
                 } else if (continues) groups.last().second += p to i
                 else { groups += null to mutableListOf(p to i); top = null; low.clear() }
@@ -41,8 +41,25 @@ object Exams {
         return groups.map { ExamGroup(it.first, it.second) }
     }
 
-    fun sameExam(a: ExamHeading?, b: ExamHeading?): Boolean =
-        a != null && b != null && a.year == b.year && Repeats.similarity(BanglaText.grams(title(a), 3), BanglaText.grams(title(b), 3)) >= 0.8
+    /** The number of a BCS exam, however it is written, and whether it is the written part. A BCS has the same number only once. */
+    private fun bcs(name: String): Pair<Int, Boolean>? {
+        val t = BanglaText.asciiDigits(BanglaText.tidy(name))
+        val n = BCS.find(t)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return n to WRITTEN.containsMatchIn(t)
+    }
+    private val BCS = Regex("(\\d{1,2})\\s*(?:st|nd|rd|th|" + listOf("তম", "ম", "য়", "র্থ", "শ").joinToString("|") { BanglaText.tidy(it) } + ")?[\\s_-]*(?:B\\.?C\\.?S|" + BanglaText.tidy("বিসিএস") + "|" + BanglaText.tidy("বি.সি.এস").replace(".", "\\.") + ")", RegexOption.IGNORE_CASE)
+    private val WRITTEN = Regex("written|" + BanglaText.tidy("লিখিত"), RegexOption.IGNORE_CASE)
+
+    private fun alike(a: ExamHeading, b: ExamHeading) = Repeats.similarity(BanglaText.grams(title(a), 3), BanglaText.grams(title(b), 3)) >= 0.8
+
+    fun sameExam(a: ExamHeading?, b: ExamHeading?): Boolean {
+        if (a == null || b == null) return false
+        val x = bcs(title(a)); val y = bcs(title(b))
+        return if (x != null && y != null) x == y else a.year == b.year && alike(a, b)
+    }
+
+    /** Where the question numbers simply go on, a heading without the year still means the same exam. */
+    private fun goesOn(a: ExamHeading?, b: ExamHeading?) = sameExam(a, b) || (a != null && b != null && (a.year == null || b.year == null) && alike(a, b))
 
     fun title(e: ExamHeading): String = listOfNotNull(e.name, e.post).joinToString(" ")
 

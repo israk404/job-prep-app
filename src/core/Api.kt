@@ -9,12 +9,19 @@ import java.util.Base64
 class Refused(message: String) : Exception(message)
 
 /** Everything the screens can ask for. Screens send a name and JSON, and get JSON back. */
-class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, private val files: Files, val keeper: Keeper, private val busy: (Boolean) -> Unit = {}) {
+class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, private val files: Files, pdfs: Files, val keeper: Keeper, words: Words, private val busy: (Boolean) -> Unit = {}) {
     private val db = store.db
     val job = Job(store, ai, files)
-    val desk = Desk(store, files)
+    val desk = Desk(store, files, words)
+    private val papers = Papers(store, pdfs)
+    private val update = AiUpdate(store, ai)
     val study = Study(store)
     val tests = Tests(store, study)
+
+    init {
+        // Once after coming from an older version: clear cases among the questions without a subject are filed by their words.
+        if (store.setting("sorted") == null) { job.sortByWords(); store.set("sorted", "1") }
+    }
 
     fun call(name: String, a: JsonObject): JsonElement = when (name) {
         "home" -> home()
@@ -23,6 +30,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         "queue" -> desk.queue(a)
         "cards" -> buildJsonArray { a.ids().take(40).forEach { id -> question(id)?.let { add(it) } } }
         "approve" -> desk.approve(a, a.id())
+        "approveMany" -> desk.approveMany(a.ids())
         "reject" -> desk.reject(a.ids())
         "reopen" -> { desk.reopen(a.ids()); JsonNull }
         "undo" -> JsonPrimitive(desk.undo(a.str("token").toLong()))
@@ -31,6 +39,8 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         "recheck" -> { desk.recheck(a.ids(), a["answers"].yes(), a["reading"].yes()); status() }
         "lines" -> { desk.saveLines(a.str("page").toLong(), a["lines"]!!, a["text"].text()); prints.remove(a.str("page").toLong()); JsonNull }
         // learning
+        "again" -> again(a)
+        "verify" -> job.verify(a.id()).let { v -> buildJsonObject { put("same", v.same); put("stored", v.stored); putJsonArray("votes") { v.votes.forEach { (m, o, why) -> addJsonObject { put("model", m); put("option", o); put("reason", why) } } }; put("left", desk.waiting()) } }
         "session" -> buildJsonArray { study.session(a.str("kind"), a["size"].int() ?: 10).forEach { add(shown(it)) } }
         "answer" -> study.answer(a.id(), a["chosen"].int(), a["feel"].text(), a["ms"].text()?.toDoubleOrNull()?.toLong() ?: 0, a["mode"].text() ?: "session").let { o -> val p = study.markDay(); buildJsonObject { put("days", o.days); put("mode", o.mode); put("answer", o.answerId); put("stubborn", o.stubborn); put("complete", p.complete); put("left", p.left); put("work", p.work) } }
         "undoAnswer" -> JsonPrimitive(study.undoAnswer(a.str("answer").toLong()))
@@ -51,12 +61,18 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         "cut" -> cut(a)
         "usable" -> JsonPrimitive(BanglaText.usablePdfText(a.str("text")))
         "file" -> JsonPrimitive(db.insert("INSERT INTO file(sha, name, kind, pages, created) VALUES(?,?,?,?,?)", a.str("sha"), a.str("name"), a.str("kind"), a.num("pages"), time))
+        "pdf" -> papers.open(a)
+        "pdfPart" -> papers.keep(a)
+        "pdfInfo" -> papers.info(a.id())
+        "pdfs" -> papers.list()
+        "pdfForget" -> { papers.forget(a.id()); JsonNull }
+        "leaf" -> { papers.leaf(a.str("file").toLong(), a.num("no"), Papers.EMPTY); JsonNull }
+        "guess" -> buildJsonArray { (a["texts"] as? JsonArray).orEmpty().forEach { add(questionsIn(it.text().orEmpty())) } }
         "batch" -> JsonPrimitive(db.insert("INSERT INTO batch(created) VALUES(?)", time))
         "page" -> page(a)
         "plan" -> plan()
         "decide" -> decide(a)
-        "drop" -> { drop(); JsonNull }
-        "start" -> { busy(true); job.start { runCatching { keeper.save() }; busy(false) }; status() }
+        "start" -> { busy(true); job.start { runCatching { papers.tidy(); keeper.save() }; busy(false) }; status() }
         "pause" -> { job.pause(); status() }
         "retry" -> { db.run("UPDATE page SET state = 'queue', problem = NULL WHERE state = 'fail'"); db.run("UPDATE batch SET grouped = 0 WHERE id IN (SELECT batch_id FROM page WHERE state = 'queue')"); JsonNull }
         "status" -> status()
@@ -69,25 +85,53 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         "settings" -> settings()
         "set" -> { setOne(a); settings() }
         "importKeys" -> importKeys(a.str("text"))
-        "setKey" -> { if (a.str("provider") !in Ai.PROVIDERS) throw Refused("Unknown provider."); keys.set(a.str("provider"), a["key"].text()?.trim()?.ifEmpty { null }); settings() }
+        "setKey" -> { if (ai.data.company(a.str("provider")) == null) throw Refused("Unknown company."); keys.set(a.str("provider"), a["key"].text()?.trim()?.ifEmpty { null }); settings() }
         "backups" -> buildJsonArray { keeper.list().forEach { addJsonObject { put("name", it.name); put("time", it.time.toEpochMilli()); put("questions", it.questions) } } }
         "backupNow" -> JsonPrimitive(keeper.save())
         "backupDue" -> JsonPrimitive(if (job.progress.running) null else keeper.saveIfDue())
         "offer" -> info(keeper.offer(Base64.getDecoder().decode(a.str("data"))))
         "offerOwn" -> info(keeper.offerOwn(a.str("name")))
-        "restore" -> { if (job.progress.running) throw Refused("Pause the import first."); prints.clear(); questionPrints.clear(); JsonPrimitive(keeper.restore(a["merge"].yes())) }
+        "restore" -> restore(a)
+        "driveSaved" -> { store.set("lastDrive", time.toString()); JsonNull }
+        "noticeRead" -> { store.set("notice", null); JsonNull }
+        "foundNo" -> { store.set("cloud.own", "1"); JsonNull }
         "testKey" -> testKey(a.str("provider"))
+        // the list of AI models
+        "aiPrompt" -> JsonPrimitive(update.prompt())
+        "aiCheck" -> update.check()
+        "aiOffer" -> update.offer(a.str("text"), a["sample"].text()?.let { AiUpdate.Sample(it, Base64.getDecoder().decode(a.str("picture"))) })
+        "aiUse" -> { update.use(); settings() }
+        "aiBack" -> { update.back(); settings() }
         else -> throw Refused("Unknown request: $name")
     }
 
-    fun info(i: BackupInfo) = buildJsonObject { put("time", i.time); put("questions", i.questions); put("exams", i.exams) }
+    fun info(i: BackupInfo) = buildJsonObject { put("time", i.time); put("questions", i.questions); put("exams", i.exams); put("learned", i.learned); put("days", i.days) }
+
+    private fun restore(a: JsonObject): JsonElement {
+        if (job.progress.running) throw Refused("Pause the import first.")
+        val part = when (a["part"].text()) { "questions" -> Part.QUESTIONS; "progress" -> Part.PROGRESS; else -> Part.BOTH }
+        val n = keeper.restore(part, a["merge"].yes())
+        // Pages that were not read yet need their pictures, and a backup has none. On another phone they are chosen again.
+        store.pages("state IN ('wait', 'queue')").filter { files.size(picture(it.id, 0)) == 0L }.forEach { db.run("DELETE FROM page WHERE id = ?", it.id) }
+        prints.clear(); questionPrints.clear(); ai.reload(); job.sortByWords()
+        return JsonPrimitive(n)
+    }
 
     /** The same as [call], with text in and out, and problems turned into a message. */
     fun answer(name: String, args: String): String = try {
         buildJsonObject { put("ok", call(name, if (args.isBlank()) JsonObject(emptyMap()) else Json.parseToJsonElement(args).jsonObject)) }.toString()
     } catch (e: Exception) {
-        val known = e is Refused || e is AiTrouble || e is BadBackup
-        buildJsonObject { put("error", if (known) e.message else "Something went wrong: ${e.javaClass.simpleName} ${e.message.orEmpty()}") }.toString()
+        buildJsonObject { put("error", explain(e)) }.toString()
+    }
+
+    private fun explain(e: Exception): String {
+        val m = e.message.orEmpty()
+        return when {
+            e is Refused || e is AiTrouble || e is BadBackup || e is BadAiData -> m
+            "malformed" in m || "not a database" in m -> "A file of the app is damaged. Restart the phone and open the app again. It then brings back your newest backup by itself."
+            "disk is full" in m || "No space left" in m -> "The phone is full. Make some room, then try again."
+            else -> "Something went wrong: ${e.javaClass.simpleName} $m"
+        }
     }
 
     private val time get() = store.now().toEpochMilli()
@@ -131,9 +175,10 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         val text = a.str("text")
         val file = a.str("file").toLong()
         val id = db.insert(
-            "INSERT INTO page(batch_id, file_id, no, part, mode, text, whole, images, state, created) VALUES(?,?,?,?,?,?,?,?,'wait',?)",
-            a.str("batch").toLong(), file, a.num("no"), a.num("part"), a.str("mode"), text, if (a["whole"].yes()) 1 else 0, images.size, time
+            "INSERT INTO page(batch_id, file_id, no, part, mode, text, whole, images, state, created, next) VALUES(?,?,?,?,?,?,?,?,'wait',?,?)",
+            a.str("batch").toLong(), file, a.num("no"), a.num("part"), a.str("mode"), text, if (a["whole"].yes()) 1 else 0, images.size, time, a["next"].text()?.take(500)?.ifBlank { null }
         )
+        db.run("DELETE FROM leaf WHERE file_id = ? AND no = ?", file, a.num("no"))
         (a["lines"] as? JsonArray)?.let { db.run("UPDATE page SET lines = ? WHERE id = ?", it.toString(), id) }
         images.forEachIndexed { i, b -> files.write(picture(id, i), b) }
         return JsonPrimitive(id)
@@ -153,8 +198,9 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
 
     private val numbered = Regex("(?m)^[^\\p{L}\\p{N}\\n]{0,3}(?:প্রশ্ন\\s*)?[০-৯0-9]{1,3}\\s*[.।)]")
 
-    /** How many questions the offline reading shows. */
-    private fun questionsIn(p: Page): Int = maxOf(1, numbered.findAll(p.text).count(), BanglaText.letterCount(p.text) / 220)
+    /** How many questions a text seems to hold. */
+    private fun questionsIn(text: String): Int = if (BanglaText.letterCount(text) < 80) 0 else maxOf(1, numbered.findAll(text).count(), BanglaText.letterCount(text) / 220)
+    private fun questionsIn(p: Page): Int = maxOf(1, questionsIn(p.text))
 
     /** In a large file only about a third of one column is read offline, so the count is scaled up. */
     private fun guessQuestions(p: Page): Int = if (p.whole) questionsIn(p) else Math.round(numbered.findAll(p.text).count() * maxOf(1, p.images) / 0.37).toInt().coerceIn(1, 25)
@@ -163,7 +209,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
     private fun plan(): JsonElement {
         val wait = store.pages("state = 'wait' ORDER BY id")
         val done = store.pages("state IN ('done', 'queue') ORDER BY id")
-        val readPrice = ai.model(Role.READ)?.let(Ai::price); val solve = ai.model(Role.FIRST)?.let(Ai::price); val second = ai.model(Role.SECOND)?.let(Ai::price); val look = ai.model(Role.LOOK)?.let(Ai::price)
+        val readPrice = ai.model(Role.READ)?.let(ai::price); val solve = ai.model(Role.FIRST)?.let(ai::price); val second = ai.model(Role.SECOND)?.let(ai::price); val look = ai.model(Role.LOOK)?.let(ai::price)
         val names = HashMap<Long, String>()
         return buildJsonObject {
             putJsonArray("pages") {
@@ -193,8 +239,9 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
                 wait.map { it.file }.distinct().forEach { f ->
                     val name = db.one("SELECT name FROM file WHERE id = ?", f) { it.text(0) }.orEmpty()
                     val guess = Exams.fromFileName(name) ?: return@forEach
-                    val had = store.exams().firstOrNull { Exams.sameExam(it.heading.copy(year = null), ExamHeading(guess, null, null, null, null, null)) } ?: return@forEach
-                    val n = db.count("SELECT COUNT(*) FROM seen WHERE exam_id = ?", had.id)
+                    val had = store.exams().firstOrNull { Exams.sameExam(it.heading.copy(year = null), ExamHeading(guess)) } ?: return@forEach
+                    // The next pages of the same file are no surprise.
+                    val n = db.count("SELECT COUNT(*) FROM seen s JOIN page p ON p.id = s.page_id WHERE s.exam_id = ? AND p.file_id <> ?", had.id, f)
                     if (n > 0) addJsonObject { put("file", name); put("exam", title(had.heading)); put("questions", n) }
                 }
             }
@@ -204,16 +251,16 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
     }
 
     private fun where(p: Page): String {
-        val exam = db.one("SELECT e.name, e.post, e.year FROM seen s JOIN exam e ON e.id = s.exam_id WHERE s.page_id = ? AND e.named = 1 LIMIT 1", p.id) { title(ExamHeading(it.text(0)!!, it.text(1), it.intOrNull(2), null, null, null)) }
+        val exam = db.one("SELECT e.name, e.post, e.year FROM seen s JOIN exam e ON e.id = s.exam_id WHERE s.page_id = ? AND e.named = 1 LIMIT 1", p.id) { title(ExamHeading(it.text(0)!!, it.text(1), it.intOrNull(2))) }
         return exam ?: db.one("SELECT name FROM file WHERE id = ?", p.file) { it.text(0) }.orEmpty()
     }
 
     /** The exam most of these questions came from. */
     private fun commonExam(ids: List<Long>): String? = ids.flatMap { id ->
-        db.query("SELECT e.name, e.post, e.year FROM seen s JOIN exam e ON e.id = s.exam_id WHERE s.question_id = ? AND e.named = 1", id) { title(ExamHeading(it.text(0)!!, it.text(1), it.intOrNull(2), null, null, null)) }
+        db.query("SELECT e.name, e.post, e.year FROM seen s JOIN exam e ON e.id = s.exam_id WHERE s.question_id = ? AND e.named = 1", id) { title(ExamHeading(it.text(0)!!, it.text(1), it.intOrNull(2))) }
     }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
 
-    private fun title(h: ExamHeading) = listOfNotNull(h.name, h.post, h.year?.toString()?.takeIf { it !in h.name }).joinToString(", ")
+    private fun title(h: ExamHeading) = desk.title(h)
 
     private fun decide(a: JsonObject): JsonElement = db.together {
         (a["read"] as? JsonArray).orEmpty().forEach { db.run("UPDATE page SET state = 'queue' WHERE id = ? AND state = 'wait'", it.text()?.toLong()) }
@@ -225,17 +272,19 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         store.pages("id = ? AND state = 'wait'", id).firstOrNull()?.let { p ->
             repeat(p.images) { files.delete(picture(id, it)) }
             db.run("DELETE FROM page WHERE id = ?", id)
+            // The app remembers which pages of a PDF were left out, so it does not ask about them again.
+            val pdf = db.one("SELECT kind FROM file WHERE id = ?", p.file) { it.text(0) } == "pdf"
+            if (pdf && db.count("SELECT COUNT(*) FROM page WHERE file_id = ? AND no = ?", p.file, p.no) == 0) papers.leaf(p.file, p.no, Papers.LEFT_OUT)
         }
-        db.run("DELETE FROM file WHERE id NOT IN (SELECT file_id FROM page)")
+        db.run("DELETE FROM file WHERE kind <> 'pdf' AND id NOT IN (SELECT file_id FROM page)")
         db.run("DELETE FROM batch WHERE id NOT IN (SELECT batch_id FROM page)")
     }
 
-    private fun drop() = db.together { store.pages("state = 'wait'").forEach { throwAway(it.id) } }
-
     private fun status() = job.progress.let { p ->
         buildJsonObject {
-            put("running", p.running); put("stage", p.stage); put("done", p.done); put("total", p.total); put("message", p.message); put("added", p.added); put("known", p.known)
-            put("queued", job.waitingPages()); put("unchecked", job.waitingChecks()); put("looks", job.waitingLooks())
+            put("running", p.running); put("stage", p.stage); put("done", p.done); put("total", p.total); put("message", p.message); put("added", p.added); put("known", p.known); put("trouble", p.trouble?.name)
+            put("queued", job.waitingPages()); put("unchecked", job.waitingChecks()); put("looks", job.waitingLooks()); put("unsorted", job.withoutSubject())
+            if (!p.running && p.stage == "Finished") papers.next()?.let { put("next", it) }
         }
     }
 
@@ -254,7 +303,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         put("written", db.count("SELECT COUNT(*) FROM question WHERE kind = 'written' AND review = 1"))
         putJsonArray("exams") {
             db.query("SELECT e.id, e.name, e.post, e.year, e.named, COUNT(s.question_id), MIN(s.number), MAX(s.number), (SELECT COUNT(DISTINCT s2.question_id) FROM seen s2 JOIN question q2 ON q2.id = s2.question_id WHERE s2.exam_id = e.id AND q2.review = 1) FROM exam e JOIN seen s ON s.exam_id = e.id GROUP BY e.id ORDER BY e.year DESC, e.id DESC") {
-                buildJsonObject { put("id", it.long(0)); put("title", title(ExamHeading(it.text(1)!!, it.text(2), it.intOrNull(3), null, null, null))); put("named", it.int(4) == 1); put("count", it.int(5)); put("first", it.intOrNull(6)); put("last", it.intOrNull(7)); put("approved", it.int(8)) }
+                buildJsonObject { put("id", it.long(0)); put("title", title(ExamHeading(it.text(1)!!, it.text(2), it.intOrNull(3)))); put("named", it.int(4) == 1); put("count", it.int(5)); put("first", it.intOrNull(6)); put("last", it.intOrNull(7)); put("approved", it.int(8)) }
             }.forEach { add(it) }
         }
     }
@@ -290,12 +339,13 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
             brief(q).forEach { (k, v) -> put(k, v) }
             put("printed", when (val p = q.printed) { is PrintedKey.Option -> JsonPrimitive(p.index); PrintedKey.NoCorrectOption -> JsonPrimitive("none"); PrintedKey.Missing -> JsonNull })
             put("note", q.note); put("explanation", q.explanation); put("source", q.source); put("old", q.old)
-            put("subject", q.subject); put("subjectName", Subjects.find(q.subject)?.name); put("topic", q.topic); put("picture", q.picture); put("more", q.more)
+            put("subject", q.subject); put("subjectName", Subjects.find(q.subject)?.name); put("topic", q.topic); put("picture", q.picture); put("more", q.more); put("changes", q.changes); put("confirmed", q.fresh)
+            putJsonArray("unclear") { desk.unclear(q).forEach { add(it) } }
             put("page", q.pageId); q.pageId?.let { p -> put("images", db.count("SELECT images FROM page WHERE id = ?", p)); put("lined", db.count("SELECT lines IS NOT NULL FROM page WHERE id = ?", p) == 1) }
             put("place", q.place?.let { Json.parseToJsonElement(it) } ?: JsonNull)
             // Web pages saved as PDF often cut a question between two pages.
             q.pageId?.let { p -> store.pages("id = ? AND mode = 'text'", p).firstOrNull() }?.let { p ->
-                fun near(no: Int) = db.one("SELECT id FROM page WHERE file_id = ? AND batch_id = ? AND no = ? AND images > 0", p.file, p.batch, no) { it.long(0) }
+                fun near(no: Int) = db.one("SELECT id FROM page WHERE file_id = ? AND no = ? AND images > 0 ORDER BY id DESC LIMIT 1", p.file, no) { it.long(0) }
                 put("before", near(p.no - 1)); put("after", near(p.no + 1))
             }
             db.one("SELECT stability, due, last, reps, lapses, hold FROM card WHERE question_id = ?", q.id) { r -> buildJsonObject { put("recall", Fsrs.recall(study.today() - r.long(2), r.real(0))); put("due", r.long(1) - study.today()); put("reps", r.int(3)); put("lapses", r.int(4)); put("hold", r.int(5) == 1) } }?.let { put("card", it) }
@@ -303,10 +353,10 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
             if (other != null) putJsonObject("other") { put("text", other["q"].text()); putJsonArray("options") { unpack(other["o"].text()).forEach { add(it) } } }
             else putJsonArray("doubt") { unpack(q.doubt).forEach { add(it) } }
             putJsonArray("seen") {
-                db.query("SELECT e.id, e.name, e.post, e.year, e.named, s.number, s.page_id, COALESCE(p.images, 0), p.book, p.book_page, f.name, p.no FROM seen s LEFT JOIN exam e ON e.id = s.exam_id LEFT JOIN page p ON p.id = s.page_id LEFT JOIN file f ON f.id = p.file_id WHERE s.question_id = ?", id) {
+                db.query("SELECT e.id, e.name, e.post, e.year, e.named, s.number, s.page_id, COALESCE(p.images, 0), f.name, p.no FROM seen s LEFT JOIN exam e ON e.id = s.exam_id LEFT JOIN page p ON p.id = s.page_id LEFT JOIN file f ON f.id = p.file_id WHERE s.question_id = ?", id) {
                     buildJsonObject {
-                        put("exam", if (it.isNull(0)) null else it.long(0)); put("title", if (it.isNull(0) || it.int(4) == 0) null else title(ExamHeading(it.text(1)!!, it.text(2), it.intOrNull(3), null, null, null)))
-                        put("number", it.intOrNull(5)); put("page", if (it.isNull(6)) null else it.long(6)); put("images", it.int(7)); put("book", it.text(8)); put("bookPage", it.intOrNull(9)); put("file", it.text(10)); put("no", it.intOrNull(11))
+                        put("exam", if (it.isNull(0)) null else it.long(0)); put("title", if (it.isNull(0) || it.int(4) == 0) null else title(ExamHeading(it.text(1)!!, it.text(2), it.intOrNull(3))))
+                        put("number", it.intOrNull(5)); put("page", if (it.isNull(6)) null else it.long(6)); put("images", it.int(7)); put("file", it.text(8)); put("no", it.intOrNull(9))
                     }
                 }.forEach { add(it) }
             }
@@ -324,7 +374,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
                 addJsonObject {
                     put("id", e.id); put("count", db.count("SELECT COUNT(*) FROM seen WHERE exam_id = ?", e.id))
                     db.one("SELECT MIN(number), MAX(number) FROM seen WHERE exam_id = ?", e.id) { it.intOrNull(0) to it.intOrNull(1) }?.let { put("first", it.first); put("last", it.second) }
-                    db.one("SELECT p.id, p.images, f.name, p.book FROM seen s JOIN page p ON p.id = s.page_id JOIN file f ON f.id = p.file_id WHERE s.exam_id = ? ORDER BY p.id LIMIT 1", e.id) { r -> put("page", r.long(0)); put("images", r.int(1)); put("file", r.text(2)); put("book", r.text(3)) }
+                    db.one("SELECT p.id, p.images, f.name FROM seen s JOIN page p ON p.id = s.page_id JOIN file f ON f.id = p.file_id WHERE s.exam_id = ? ORDER BY p.id LIMIT 1", e.id) { r -> put("page", r.long(0)); put("images", r.int(1)); put("file", r.text(2)) }
                 }
             }
         }
@@ -333,23 +383,30 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
 
     private fun nameExam(a: JsonObject): JsonElement {
         val into = a["into"].text()?.toLongOrNull()?.let { id -> store.exams().firstOrNull { it.id == id } }
-        val h = into?.heading ?: ExamHeading(a.str("name").trim().ifEmpty { throw Refused("Write the exam's name.") }, null, a["year"].int(), null, null, null)
+        val h = into?.heading ?: ExamHeading(a.str("name").trim().ifEmpty { throw Refused("Write the exam's name.") }, null, a["year"].int())
         store.nameExam(a.id(), h)
         return JsonNull
     }
 
     // ---- learning ----
 
+    /** A question that was corrected while it was on the screen, in the same order as before where that still fits. */
+    private fun again(a: JsonObject): JsonElement {
+        val q = store.question(a.id()) ?: throw Refused("This question no longer exists.")
+        val order = (a["order"] as? JsonArray)?.mapNotNull { it.int() }.orEmpty()
+        return JsonObject(shown(Shown(q, order.takeIf { it.sorted() == q.options.indices.toList() } ?: q.options.indices.toList())) + ("approved" to JsonPrimitive(q.review == Store.APPROVED)))
+    }
+
     private fun shown(s: Shown) = s.question.let { q ->
         buildJsonObject {
             put("id", q.id); put("text", q.text); putJsonArray("options") { s.order.forEach { add(q.options[it]) } }; putJsonArray("order") { s.order.forEach { add(it) } }
-            put("right", s.order.indexOf(q.answer)); put("explanation", q.explanation); put("source", q.source); put("more", q.more); put("subject", Subjects.find(q.subject)?.name); put("topic", q.topic)
+            put("right", s.order.indexOf(q.answer)); put("explanation", q.explanation); put("source", q.source); put("more", q.more); put("subject", Subjects.find(q.subject)?.name); put("topic", q.topic); put("changes", q.changes == true); put("confirmed", q.fresh)
             put("exams", examsOf(q.id)); put("fresh", db.count("SELECT COUNT(*) FROM card WHERE question_id = ?", q.id) == 0)
             if (q.picture) { put("page", q.pageId); put("images", q.pageId?.let { db.count("SELECT images FROM page WHERE id = ?", it) } ?: 0); put("place", q.place?.let { Json.parseToJsonElement(it) } ?: JsonNull) }
         }
     }
 
-    private fun examsOf(id: Long) = db.query("SELECT DISTINCT e.name, e.post, e.year FROM seen s JOIN exam e ON e.id = s.exam_id WHERE s.question_id = ? AND e.named = 1 LIMIT 3", id) { title(ExamHeading(it.text(0)!!, it.text(1), it.intOrNull(2), null, null, null)) }.joinToString(" · ")
+    private fun examsOf(id: Long) = db.query("SELECT DISTINCT e.name, e.post, e.year FROM seen s JOIN exam e ON e.id = s.exam_id WHERE s.question_id = ? AND e.named = 1 LIMIT 3", id) { title(ExamHeading(it.text(0)!!, it.text(1), it.intOrNull(2))) }.joinToString(" · ")
 
     private fun today() = buildJsonObject {
         val p = study.markDay(); val s = study.streak(); val g = study.goals(); val seconds = study.secondsPerQuestion()
@@ -364,7 +421,15 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         g.exam?.let { e -> putJsonObject("exam") { put("name", g.examName); put("days", e.toEpochDay() - java.time.LocalDate.now().toEpochDay()); put("date", e.toString()) } }
         put("model", tests.openOne("model")); put("approved", db.count("SELECT COUNT(*) FROM question WHERE review = 1")); put("mistakes", db.count("SELECT COUNT(*) FROM card WHERE hold = 0 AND lapses > 0"))
         put("undecided", db.count("SELECT COUNT(*) FROM page WHERE state = 'wait'")); put("failed", db.count("SELECT COUNT(*) FROM page WHERE state = 'fail'")); put("unnamed", db.count("SELECT COUNT(*) FROM exam WHERE named = 0"))
+        put("outdated", desk.outdated()); put("lastDrive", store.setting("lastDrive")?.toLongOrNull()); put("driveDue", driveDue()); keeper.found()?.let { put("found", info(it)) }; put("notice", store.setting("notice"))
         put("hasKey", ai.model(Role.READ) != null); put("questions", db.count("SELECT COUNT(*) FROM question WHERE review <> 2")); put("job", status())
+    }
+
+    /** True when there is something worth keeping that has not been saved outside the phone for a week. */
+    private fun driveDue(): Boolean {
+        val last = store.setting("lastDrive")?.toLongOrNull() ?: 0L
+        if (time - last < 7 * 86_400_000L) return false
+        return db.count("SELECT COUNT(*) FROM question WHERE review = 1 AND COALESCE(reviewed, created) > $last") + db.count("SELECT COUNT(*) FROM answer WHERE time > $last") >= 20
     }
 
     /** Asks the AI once for a longer explanation and keeps it with the question. */
@@ -373,8 +438,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         q.more?.let { return JsonPrimitive(it) }
         val answer = q.answer ?: throw Refused("This question has no answer yet.")
         val model = ai.model(Role.SECOND) ?: ai.model(Role.FIRST) ?: throw AiTrouble(Trouble.NO_KEY, "Add an AI key in Settings first.")
-        ai.stop = false
-        val text = ai.ask(model, "explain more", Answers.morePrompt(ToSolve(1, q.text, q.options), answer, q.explanation)).trim().replace("**", "")
+        val text = ai.ask(model, "explain more", Answers.morePrompt(ToSolve(1, q.text, q.options), answer, q.explanation), single = true).trim().replace("**", "")
         db.run("UPDATE question SET more = ? WHERE id = ?", text, id)
         return JsonPrimitive(text)
     }
@@ -392,7 +456,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         val have = db.query("SELECT COALESCE(q.subject, 'other'), COUNT(*), SUM(CASE WHEN c.question_id IS NULL THEN 1 ELSE 0 END), SUM(CASE WHEN c.lapses > 0 OR c.stability < 3 THEN 1 ELSE 0 END) FROM question q LEFT JOIN card c ON c.question_id = q.id WHERE ${Study.USABLE} GROUP BY 1") { listOf(it.text(0)!!, it.int(1), it.int(2), it.int(3)) }
         putJsonArray("subjects") { Subjects.all.forEach { s -> have.firstOrNull { it[0] == s.code }?.let { h -> addJsonObject { put("code", s.code); put("name", s.name); put("count", h[1] as Int) } } } }
         put("all", have.sumOf { it[1] as Int }); put("unseen", have.sumOf { it[2] as Int }); put("weak", have.sumOf { it[3] as Int })
-        putJsonArray("exams") { db.query("SELECT e.id, e.name, e.post, e.year, COUNT(DISTINCT q.id), e.minutes FROM exam e JOIN seen s ON s.exam_id = e.id JOIN question q ON q.id = s.question_id WHERE e.named = 1 AND ${Study.USABLE} GROUP BY e.id ORDER BY 5 DESC LIMIT 60") { buildJsonObject { put("id", it.long(0)); put("title", title(ExamHeading(it.text(1)!!, it.text(2), it.intOrNull(3), null, null, null))); put("count", it.int(4)); put("minutes", it.intOrNull(5)) } }.forEach { add(it) } }
+        putJsonArray("exams") { db.query("SELECT e.id, e.name, e.post, e.year, COUNT(DISTINCT q.id) FROM exam e JOIN seen s ON s.exam_id = e.id JOIN question q ON q.id = s.question_id WHERE e.named = 1 AND ${Study.USABLE} GROUP BY e.id ORDER BY 5 DESC LIMIT 60") { buildJsonObject { put("id", it.long(0)); put("title", title(ExamHeading(it.text(1)!!, it.text(2), it.intOrNull(3)))); put("count", it.int(4)) } }.forEach { add(it) } }
         put("open", tests.openOne("model"))
         putJsonArray("past") { db.query("SELECT id, title, created FROM test WHERE kind = 'model' AND finished IS NOT NULL ORDER BY id DESC LIMIT 20") { Triple(it.long(0), it.text(1), it.long(2)) }.forEach { (id, t, c) -> tests.score(id).let { s -> addJsonObject { put("id", id); put("title", t); put("time", c); put("right", s.right); put("total", s.right + s.wrong + s.skipped); put("marks", s.marks) } } } }
     }
@@ -417,11 +481,11 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
     // ---- settings ----
 
     private fun settings() = buildJsonObject {
-        putJsonArray("keys") { Ai.PROVIDERS.forEach { p -> addJsonObject { put("provider", p); put("end", keys.get(p)?.takeIf { it.isNotBlank() }?.takeLast(4)) } } }
-        putJsonObject("models") { Role.entries.forEach { r -> put(r.name, ai.model(r)?.toString()); put(r.name + ".own", store.setting("model.$r")) } }
+        putJsonArray("keys") { ai.data.companies.forEach { c -> addJsonObject { put("provider", c.id); put("name", c.name); put("page", c.keys); if (AiData.KNOWN.none { it.id == c.id }) put("address", c.address); put("end", keys.get(c.id)?.takeIf { it.isNotBlank() }?.takeLast(4)) } } }
+        putJsonObject("ai") { put("date", ai.data.date); put("back", update.canGoBack()); put("jobs", update.now()) }
         put("limit", ai.monthlyLimit()); put("spent", ai.spentThisMonth())
         study.goals().let { g -> putJsonObject("goals") { put("new", g.fresh); put("test", g.test); put("cap", g.cap); put("desk", g.desk); put("recall", Math.round(g.recall * 100).toInt()) } }
-        putJsonObject("own") { listOf("exam.name", "exam.date", "remind.time", "remind.on", "pop.on", "pop.from", "pop.to", "review.hide", "start.done").forEach { put(it, store.setting(it)) } }
+        putJsonObject("own") { listOf("exam.name", "exam.date", "remind.time", "remind.on", "pop.on", "pop.from", "pop.to", "review.hide", "start.done", "ask.app", "ask.told", "seen.version").forEach { put(it, store.setting(it)) } }
         put("usual", remindTime().toString()); put("pausedUntil", study.pausedUntil())
         putJsonArray("usage") {
             db.query("SELECT model, provider, COUNT(*), SUM(cost) FROM usage WHERE time >= ? GROUP BY model, provider ORDER BY 4 DESC, 3 DESC", store.now().minusSeconds(30L * 86400).toEpochMilli()) {
@@ -430,7 +494,8 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         }
         put("freeToday", db.count("SELECT COUNT(*) FROM usage WHERE provider = 'gemini' AND time >= ?", Budget.nextFreeReset(store.now()).minusSeconds(86400).toEpochMilli()))
         putJsonArray("subjects") { Subjects.all.forEach { s -> addJsonObject { put("code", s.code); put("name", s.name); putJsonArray("topics") { s.topics.forEach { add(it) } } } } }
-        put("lastBackup", store.setting("lastBackup")?.toLongOrNull())
+        for (k in listOf("lastBackup", "lastOutside", "lastDrive")) put(k, store.setting(k)?.toLongOrNull())
+        put("questions", db.count("SELECT COUNT(*) FROM question")); put("answers", db.count("SELECT COUNT(*) FROM answer"))
     }
 
     /** The chosen reminder time, else the usual hour of study, else 8 in the evening. */
@@ -452,9 +517,9 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         val name = a.str("name"); val value = a["value"].text()?.trim()
         when {
             name in setOf("goal.new", "goal.test", "goal.cap", "goal.desk", "goal.recall") -> store.set(name, (value?.toIntOrNull()?.takeIf { it in 0..300 } ?: throw Refused("Write a number.")).toString())
-            name in setOf("exam.name", "exam.date", "remind.time", "remind.on", "pop.on", "pop.from", "pop.to", "review.hide", "start.done") -> store.set(name, value?.ifEmpty { null })
+            name in setOf("exam.name", "exam.date", "remind.time", "remind.on", "pop.on", "pop.from", "pop.to", "review.hide", "start.done", "ask.app", "ask.told", "seen.version") -> store.set(name, value?.ifEmpty { null })
             name == "limit" -> store.set(name, (value?.toDoubleOrNull()?.takeIf { it >= 0 } ?: throw Refused("Write the limit as a number.")).toString())
-            name.startsWith("model.") && Role.entries.any { name == "model.$it" } -> store.set(name, value?.ifEmpty { null }?.also { Model.of(it) ?: throw Refused("Choose a provider and write the model's name.") })
+            name.startsWith("model.") && Role.entries.any { name == "model.$it" } -> store.set(name, value?.ifEmpty { null }?.also { m -> Model.of(m)?.takeIf { ai.data.company(it.provider) != null } ?: throw Refused("Choose a company and write the model’s name.") })
             else -> throw Refused("Unknown setting.")
         }
     }
@@ -464,21 +529,20 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         val o = Reading.jsonIn(text) ?: throw Refused("This is not a keys file. It should look like {\"gemini\": \"your-key\", \"openrouter\": \"\"}.")
         var extra = 0
         val saved = mutableListOf<String>()
-        for (p in Ai.PROVIDERS) {
+        for (p in ai.data.companies.map { it.id }) {
             val all = when (val v = o[p]) { is JsonArray -> v.mapNotNull { it.text() }; else -> listOfNotNull(v.text()) }.map { it.trim() }.filter { it.isNotEmpty() }
             if (all.isEmpty()) continue
             keys.set(p, all.first()); saved += p; extra += all.size - 1
         }
-        if (saved.isEmpty()) throw Refused("No key was found in this file. The names can be: ${Ai.PROVIDERS.joinToString(", ")}.")
+        if (saved.isEmpty()) throw Refused("No key was found in this file. The names can be: ${ai.data.companies.joinToString(", ") { it.id }}.")
         return buildJsonObject { putJsonArray("saved") { saved.forEach { add(it) } }; put("extra", extra) }
     }
 
+    /** Lets one AI of the company answer, so it is sure that the key works. */
     private fun testKey(provider: String): JsonElement {
-        val model = Role.entries.mapNotNull { ai.model(it) }.firstOrNull { it.provider == provider } ?: when (provider) {
-            "gemini", "gemini_paid" -> Model(provider, Ai.LITE); "openrouter" -> Model(provider, "openai/gpt-6-luna"); "openai" -> Model(provider, "gpt-6-luna"); else -> Model(provider, "claude-haiku-5-5")
-        }
-        ai.stop = false
-        ai.ask(model, "test", "Reply with the word OK.")
+        val from = if (provider.startsWith("gemini")) "google" else provider
+        val model = Role.entries.mapNotNull { ai.model(it) }.firstOrNull { it.provider == provider } ?: ai.data.offers.firstOrNull { it.company == from }?.let { Model(provider, it.name) } ?: throw Refused("The app knows no model of this company.")
+        ai.ask(model, "test", "Reply with the word OK.", single = true)
         return buildJsonObject { put("model", model.name) }
     }
 }

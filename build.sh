@@ -34,11 +34,11 @@ test)
   core; rm -rf $OUT/test
   J=$(ls $LIB/junit-4*.jar $LIB/hamcrest*.jar | tr '\n' ':')
   kotlin -jvm-target 17 -classpath "$STD:$JSON:$J$OUT/core:$SQLITE" dev/*.kt test/*.kt -d $OUT/test
-  java -cp "$OUT/test:$OUT/core:$STD:$JSON:$J$SQLITE" org.junit.runner.JUnitCore LogicTest FlowTest StudyTest 2>&1 | quiet
+  java -Dfile.encoding=UTF-8 -cp "$OUT/test:$OUT/core:$STD:$JSON:$J$SQLITE" org.junit.runner.JUnitCore LogicTest FlowTest StudyTest 2>&1 | quiet
   exit "${PIPESTATUS[0]}" ;;
 web) web "${2:?folder}" ;;
 apk)
-  core; web $OUT/assets/web
+  core; web $OUT/assets/web; cp data/bangla-words.txt $OUT/assets/words.txt
   rm -rf $OUT/{gen,stubs,app,libs,dex}; mkdir -p $OUT/{gen,stubs,libs,dex}
   aapt package -f -m -J $OUT/gen -M android/AndroidManifest.xml -S android/res -I $ANDROID
   javac -nowarn -source 8 -target 8 -cp $ANDROID -d $OUT/stubs $(find android/stubs -name '*.java') $OUT/gen/com/israk/jobprep/R.java 2>&1 | grep -v -E 'warning|Picked|^$' || true

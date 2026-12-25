@@ -47,14 +47,11 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
 
     // ---- days ----
 
-    /** The same numbering as [Store.day], worked out inside the database. */
-    private fun dayOf(column: String): String = "(($column + ${ZoneId.systemDefault().rules.getOffset(store.now()).totalSeconds * 1000L - 3 * 3_600_000L}) / 86400000)"
-
-    /** Days with enough done. Approving questions in review counts too, because it is real work with the questions. */
+    /** Days with enough done. Reviewing questions one by one counts too, because it is real work with them. Approving many at once does not. */
     private fun work(): Map<Long, Int> {
         val out = HashMap<Long, Int>()
         db.query("SELECT day, COUNT(*) FROM answer WHERE $COUNTED GROUP BY day") { it.long(0) to it.int(1) }.forEach { (d, n) -> out[d] = n }
-        db.query("SELECT ${dayOf("reviewed")}, COUNT(*) FROM question WHERE review > 0 AND reviewed IS NOT NULL GROUP BY 1") { it.long(0) to it.int(1) }.forEach { (d, n) -> out[d] = (out[d] ?: 0) + n }
+        db.query("SELECT day, done FROM desk WHERE done > 0") { it.long(0) to it.int(1) }.forEach { (d, n) -> out[d] = (out[d] ?: 0) + n }
         return out
     }
 
@@ -64,9 +61,11 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
     }
 
     /** Whole days without any work before today. */
-    fun away(): Int {
+    fun away() = away(work())
+
+    private fun away(work: Map<Long, Int>): Int {
         val t = today()
-        val last = work().keys.filter { it < t }.maxOrNull() ?: return 0
+        val last = work.keys.filter { it < t }.maxOrNull() ?: return 0
         val paused = db.count("SELECT COUNT(*) FROM day WHERE pause = 1 AND day > $last AND day < $t")
         return (t - last - 1 - paused).toInt().coerceAtLeast(0)
     }
@@ -80,8 +79,8 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
     }
 
     fun plan(): Plan {
-        val t = today(); val g = goals()
-        val away = away()
+        val t = today(); val g = goals(); val work = work()
+        val away = away(work)
         val freshDone = db.count("SELECT COUNT(*) FROM card WHERE first = $t")
         val oldDone = db.count("SELECT COUNT(DISTINCT question_id) FROM answer WHERE day = $t AND mode IN ('review', 'popup')")
         val due = db.count("SELECT COUNT(*) FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND c.due <= $t AND c.last < $t AND $USABLE")
@@ -93,12 +92,12 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
         val wish = when { back -> minOf(5, g.fresh); waiting > 2 * g.cap -> 0; waiting > g.cap -> g.fresh / 2; else -> g.fresh }
         val pool = db.count("SELECT COUNT(*) FROM card c JOIN question q ON q.id = c.question_id WHERE c.first < $t AND $USABLE")
         // New questions only come from the review desk, so it joins the plan when the supply runs low.
-        val deskDone = db.count("SELECT COUNT(*) FROM question WHERE review > 0 AND reviewed IS NOT NULL AND ${dayOf("reviewed")} = $t")
+        val deskDone = db.count("SELECT done + bulk FROM desk WHERE day = $t")
         val desk = db.count("SELECT COUNT(*) FROM question WHERE review = 0")
         val deskTarget = if (back || unseen + freshDone >= 2 * g.fresh) 0 else minOf(g.desk, desk + deskDone)
         return Plan(
             t, freshDone, minOf(wish, unseen + freshDone), unseen, oldDone, minOf(cap, waiting), due, !back && g.test > 0 && pool >= 5, db.count("SELECT COUNT(*) FROM test WHERE kind = 'daily' AND day = $t AND finished IS NOT NULL") > 0, deskDone, deskTarget,
-            db.count("SELECT COUNT(*) FROM answer WHERE day = $t AND $COUNTED"), work()[t] ?: 0, away, back, waiting > g.cap
+            db.count("SELECT COUNT(*) FROM answer WHERE day = $t AND $COUNTED"), work[t] ?: 0, away, back, waiting > g.cap
         )
     }
 
@@ -223,6 +222,21 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
         }
         db.run("DELETE FROM answer WHERE id = ?", answerId)
         id
+    }
+
+    // ---- the home screen ----
+
+    /** One missed question for the home screen. It changes every three hours, or at once with [next]. */
+    fun glance(next: Boolean = false): Question? {
+        val slot = "${today()}-${store.now().atZone(ZoneId.systemDefault()).hour / 3}"
+        val had = store.setting("glance")?.split("|")
+        val old = had?.getOrNull(1)?.toLongOrNull()
+        val short = "$USABLE AND q.picture = 0 AND LENGTH(q.text) < 140"
+        if (!next && had?.get(0) == slot && old != null) store.questions("WHERE q.id = ? AND $short", old).firstOrNull()?.let { return it }
+        val pool = db.query("SELECT a.question_id FROM (SELECT question_id, time FROM answer WHERE correct = 0 ORDER BY id DESC LIMIT 300) a JOIN question q ON q.id = a.question_id WHERE $short GROUP BY a.question_id ORDER BY MAX(a.time) DESC LIMIT 60") { it.long(0) }
+        val pick = pool.filter { it != old }.randomOrNull(random) ?: pool.firstOrNull() ?: return null
+        store.set("glance", "$slot|$pick")
+        return store.question(pick)
     }
 
     fun hold(id: Long, on: Boolean) = db.run("UPDATE card SET hold = ? WHERE question_id = ?", if (on) 1 else 0, id)

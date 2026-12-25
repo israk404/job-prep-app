@@ -1,15 +1,17 @@
 // A learning round: ten questions, one at a time, with the answer explained at once.
 import { api, device } from './phone.js';
-import { h, btn, act, say, count, inDays, LETTERS, longOptions, cutting, sheetRow } from './ui.js';
+import { h, btn, act, say, count, day, inDays, LETTERS, longOptions, cutting, sheetRow } from './ui.js';
+import { readyApp } from './askai.js';
+import { helpRow } from './help.js';
 
 const TITLE = { today: 'Today', more: 'Extra practice', mistakes: 'Your mistakes' };
 
 export async function learn(go, kind = 'today', name) {
   document.body.classList.add('focus');
-  const items = await api('session', { kind, size: 10 });
+  const [items] = await Promise.all([api('session', { kind, size: 10 }), readyApp()]);
   if (!items.length) return done(kind, null);
-  const box = h('div.round'), row = items.map(q => ({ q, state: '' })), first = items.length;
-  let i = 0, right = 0;
+  const box = h('div.round'), first = items.length;
+  let row = items.map(q => ({ q, state: '' })), i = 0, right = 0;
   const marks = h('div.marks', { role: 'img', 'aria-label': 'Progress of this round' });
   const drawMarks = () => marks.replaceChildren(...row.slice(0, first).map((r, k) => h('i' + (r.state ? '.' + r.state : '') + (k === i ? '.now' : ''))));
   const step = async () => {
@@ -19,6 +21,9 @@ export async function learn(go, kind = 'today', name) {
     box.replaceChildren(question(q, {
       again, answer: async (c, feel, ms) => api('answer', { id: q.id, chosen: c, feel, ms, mode: again ? 'again' : 'session' }),
       left: (ok, lost) => { if (!again) { row[i].state = ok ? 'good' : 'bad'; if (ok) right++; } drawMarks(); if (lost) row.push({ q: { ...q, ...reshuffle(q) }, state: '', again: true }); },
+      gone: () => { row = row.filter((x, k) => k <= i || x.q.id !== q.id); },
+      renewed: () => row.forEach((x, k) => { if (k > i && x.q.id === q.id) x.q = { ...q, ...reshuffle(q) }; }),
+      judged: ok => { if (!again && (row[i].state === 'good') !== ok) { row[i].state = ok ? 'good' : 'bad'; right += ok ? 1 : -1; } drawMarks(); },
       next: () => { i++; step(); scrollTo(0, 0); }
     }));
   };
@@ -40,28 +45,46 @@ function reshuffle(q) {
 function question(q, r) {
   const began = Date.now();
   let picked = null, saved = null, ms = 0;
-  const list = h('div.choices' + (longOptions(q.options) ? '.long' : '')), after = h('div'), card = h('article.ask-card');
-  const info = [q.subject, q.topic].filter(Boolean).join(' › ');
+  const list = h('div.choices'), after = h('div'), card = h('article.ask-card'), words = h('p.ask');
+  const info = () => [q.subject, q.topic].filter(Boolean).join(' › ');
+  const write = () => {
+    words.textContent = q.text; list.className = 'choices' + (longOptions(q.options) ? ' long' : '');
+    list.replaceChildren(...q.options.map((o, k) => btn([h('span.dot', LETTERS[k] ?? '?'), h('span', o)], () => choose(k), 'choice' + (picked === null ? '' : k === q.right ? '.right' : k === picked ? '.wrong' : '.rest'), { disabled: picked !== null })));
+  };
+  const answered = () => {
+    const ok = picked === q.right;
+    const lead = h('p.verdict' + (ok ? '.good' : '.bad'), ok ? 'Right' : picked < 0 ? `The answer is ${LETTERS[q.right]}` : `Not this one. The answer is ${LETTERS[q.right]}`, h('span.small.soft', ok && saved && !r.again ? ` Comes back ${inDays(saved.days)}.` : !ok ? ' It returns at the end of this round.' : ''));
+    const change = feel => act(async () => { if (saved && !r.again) { await api('undoAnswer', { answer: saved.answer }); saved = await r.answer(picked < 0 ? null : q.order[picked], feel, ms); } r.next(); });
+    after.replaceChildren(...[lead, q.explanation && h('p', { style: 'white-space:pre-line' }, q.explanation),
+      q.changes && h('p.small.soft', `This answer can change with time.${q.confirmed ? ` You confirmed it on ${day(q.confirmed)}.` : ''}`),
+      saved?.stubborn && h('p.note', 'You missed this one several times. Read a longer explanation, or rest it for now. ', btn('Rest this question', act(async () => { await api('hold', { id: q.id, on: true }); say('It rests. You find it under Progress.'); }), 'plain')),
+      helpRow(q, edited),
+      h('div.decide', ok && !r.again ? [btn('I guessed', change('guess')), btn('Too easy', change('easy')), btn('Next', () => r.next(), 'main')] : btn('Next', () => r.next(), 'main'))].flat(3).filter(Boolean));
+  };
+  /** After a correction the card shows the new words, and the answer is judged again if the right one changed. */
+  const edited = async () => {
+    const was = q.order[q.right], n = await api('again', { id: q.id, order: q.order }).catch(() => null);
+    if (!n?.approved) { r.gone(); say('This question left your learning for now'); return r.next(); }
+    const mine = picked < 0 ? null : q.order[picked];
+    Object.assign(q, n); r.renewed();
+    if (mine !== null) picked = q.order.indexOf(mine);
+    if (saved && !r.again && q.order[q.right] !== was) { await api('undoAnswer', { answer: saved.answer }); saved = await r.answer(mine, null, ms); r.judged(picked === q.right); }
+    write(); answered();
+  };
   const choose = async k => {
     if (picked !== null) return;
     picked = k; ms = Date.now() - began;
     const ok = k === q.right;
-    [...list.children].forEach((b, n) => { b.disabled = true; if (n === q.right) b.classList.add('right'); else if (n === k) b.classList.add('wrong'); else b.classList.add('rest'); });
+    write();
     device('tick', { good: ok });
     try { saved = await r.answer(k < 0 ? null : q.order[k], null, ms); } catch (e) { say(e.message); }
     r.left(ok, !ok);
-    const lead = h('p.verdict' + (ok ? '.good' : '.bad'), ok ? 'Right' : k < 0 ? `The answer is ${LETTERS[q.right]}` : `Not this one. The answer is ${LETTERS[q.right]}`, h('span.small.soft', ok && saved && !r.again ? ` Comes back ${inDays(saved.days)}.` : !ok ? ' It returns at the end of this round.' : ''));
-    const change = feel => act(async () => { if (saved && !r.again) { await api('undoAnswer', { answer: saved.answer }); saved = await r.answer(k < 0 ? null : q.order[k], feel, ms); } r.next(); });
-    const more = h('div');
-    const explain = btn('Explain it more simply', act(async () => { explain.textContent = 'Asking the AI…'; try { const t = await api('more', { id: q.id }); q.more = t; more.replaceChildren(h('p.morebox', t)); explain.remove(); } catch (e) { explain.textContent = 'Explain it more simply'; throw e; } }), 'plain');
-    if (q.more) more.append(h('p.morebox', q.more));
-    after.replaceChildren(...[lead, q.explanation && h('p', { style: 'white-space:pre-line' }, q.explanation), more, !q.more && explain, saved?.stubborn && h('p.note', 'You missed this one several times. Read the longer explanation, or rest it for now. ', btn('Rest this question', act(async () => { await api('hold', { id: q.id, on: true }); say('It rests. You find it under Progress.'); }), 'plain')),
-      h('div.decide', ok && !r.again ? [btn('I guessed', change('guess')), btn('Too easy', change('easy')), btn('Next', () => r.next(), 'main')] : btn('Next', () => r.next(), 'main'))].filter(Boolean));
+    answered();
     after.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   };
-  list.append(...q.options.map((o, k) => btn([h('span.dot', LETTERS[k] ?? '?'), h('span', o)], () => choose(k), 'choice')));
+  write();
   after.append(btn('I don’t know', () => choose(-1), 'plain'));
-  card.append(...[h('p.small.soft', r.again ? 'Once more' : q.fresh ? `New, ${info}` : info), h('p.ask', q.text), q.page && cutting(q), list, after, q.exams && h('p.small.soft.asked', 'Asked in ' + q.exams)].filter(Boolean));
+  card.append(...[h('p.small.soft', r.again ? 'Once more' : q.fresh ? `New, ${info()}` : info()), words, q.page && cutting(q), list, after, q.exams && h('p.small.soft.asked', 'Asked in ' + q.exams)].filter(Boolean));
   return card;
 }
 

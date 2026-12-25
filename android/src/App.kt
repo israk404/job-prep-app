@@ -8,7 +8,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteException
 import android.net.Uri
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import com.israk.jobprep.core.Ai
@@ -16,6 +19,8 @@ import com.israk.jobprep.core.Api
 import com.israk.jobprep.core.Keeper
 import com.israk.jobprep.core.Schema
 import com.israk.jobprep.core.Store
+import com.israk.jobprep.core.Words
+import com.israk.jobprep.core.count
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -23,24 +28,33 @@ import java.time.Instant
 
 class App : Application() {
     val pictures by lazy { PhoneFolder(File(filesDir, "pictures")) }
+    val papers by lazy { PhoneFolder(File(filesDir, "papers")) }
     val inbox by lazy { PhoneFolder(File(cacheDir, "inbox")) }
     val settings by lazy { getSharedPreferences("app", Context.MODE_PRIVATE) }
     private val crash by lazy { File(filesDir, "crash.txt") }
     /** True while the app itself is on the screen. */
     @Volatile var inFront = false
 
+    /** The folder the person chose for copies of the backups. Without one they go to Download, Job Prep. */
     var folder: Uri?
         get() = settings.getString("folder", null)?.let(Uri::parse)
         set(value) = settings.edit().putString("folder", value?.toString()).apply()
 
-    val api: Api by lazy {
+    /** Damage deep inside a file shows only when it is read. The second start then looks closely, puts that file aside and brings back the backup. */
+    val api: Api by lazy { try { start() } catch (e: SQLiteDatabaseCorruptException) { start() } }
+
+    private fun start(): Api {
         val db = PhoneDb(this)
-        Schema.prepare(db)
-        val now = { Instant.now() }
-        val store = Store(db, now)
-        val keys = LockedKeys(this)
-        val keeper = Keeper(store, PhoneFolder(File(filesDir, "backups")), { folder?.let { ChosenFolder(this, it) } })
-        Api(store, Ai(db, keys, now), keys, pictures, keeper, ::working)
+        try {
+            db.keepOld(db.count("PRAGMA main.user_version") in 1 until Schema.VERSION)
+            Schema.prepare(db)
+            val now = { Instant.now() }
+            val store = Store(db, now)
+            val keys = LockedKeys(this)
+            val keeper = Keeper(store, PhoneFolder(File(filesDir, "backups")), { folder?.let { ChosenFolder(this, it) } ?: if (Build.VERSION.SDK_INT >= 29) DownloadShelf(this) else null }, PhoneFolder(File(filesDir, "cloud")))
+            keeper.rescue(db.lost)?.let { store.set("notice", it) }
+            return Api(store, Ai(db, keys, now), keys, pictures, papers, keeper, Words { assets.open("words.txt").bufferedReader().useLines { it.toList() } }, ::working)
+        } catch (e: SQLiteException) { db.close(); throw e }
     }
 
     /** Keeps a problem from the background, so it can be shown when the app is opened next. */

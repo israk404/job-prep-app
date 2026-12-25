@@ -1,9 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget" android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:gravity="center_vertical" android:background="@drawable/widget_paper" android:paddingLeft="16dp" android:paddingRight="16dp" android:paddingTop="10dp" android:paddingBottom="10dp">
+    android:orientation="vertical" android:gravity="center_vertical" android:background="@drawable/widget_paper" android:paddingLeft="16dp" android:paddingRight="12dp" android:paddingTop="10dp" android:paddingBottom="10dp">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
-        <TextView android:id="@+id/streak" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="30sp" android:textStyle="bold" android:textColor="@color/ink" android:includeFontPadding="false" />
-        <TextView android:id="@+id/line" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:layout_marginLeft="12dp" android:textSize="14sp" android:textColor="@color/ink" android:maxLines="2" android:ellipsize="end" />
+        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center_horizontal">
+            <TextView android:id="@+id/streak" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="30sp" android:textStyle="bold" android:textColor="@color/ink" android:includeFontPadding="false" />
+            <TextView android:id="@+id/streak_word" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="11sp" android:textColor="@color/soft" android:maxLines="1" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:layout_marginLeft="14dp" android:orientation="vertical">
+            <TextView android:id="@+id/exam" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="14sp" android:textStyle="bold" android:textColor="@color/accent" android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/line" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="14sp" android:textColor="@color/ink" android:maxLines="2" android:ellipsize="end" />
+        </LinearLayout>
     </LinearLayout>
-    <ImageView android:id="@+id/week" android:layout_width="match_parent" android:layout_height="26dp" android:layout_marginTop="8dp" android:scaleType="fitStart" android:contentDescription="The last seven days" />
+    <ImageView android:id="@+id/week" android:layout_width="match_parent" android:layout_height="22dp" android:layout_marginTop="6dp" android:scaleType="fitStart" android:contentDescription="The last seven days" />
+    <LinearLayout android:id="@+id/quiz" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="horizontal" android:gravity="center_vertical">
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView android:id="@+id/ask" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="14sp" android:textColor="@color/ink" android:maxLines="2" android:ellipsize="end" />
+            <TextView android:id="@+id/right" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="14sp" android:textStyle="bold" android:textColor="@color/good" android:maxLines="1" android:ellipsize="end" />
+        </LinearLayout>
+        <ImageView android:id="@+id/next" android:layout_width="44dp" android:layout_height="44dp" android:scaleType="center" android:src="@drawable/ic_again" android:contentDescription="Another question" />
+    </LinearLayout>
 </LinearLayout>

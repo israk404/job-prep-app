@@ -5,16 +5,17 @@ import { today } from './today.js';
 import { learn } from './learn.js';
 import { daily, test, tests } from './test.js';
 import { review, names } from './review.js';
-import { add, take, preparing } from './add.js';
+import { add, pdf, take, preparing } from './add.js';
 import { bank, folder, question } from './bank.js';
 import { progress, stubborn } from './progress.js';
 import { settings } from './settings.js';
+import { features } from './features.js';
 
 const screen = document.getElementById('screen'), tabs = document.getElementById('tabs');
 const ICON = { today: 'M5 4h14v16H5zM8.5 9h7M8.5 13h7M8.5 17h4', review: 'M4 12.5l5 5L20 6.5', add: 'M12 5v14M5 12h14', bank: 'M4 6h16M4 12h16M4 18h16', progress: 'M5 20V11M12 20V5M19 20v-6' };
 const TABS = { today: 'Today', review: 'Review', add: 'Add', bank: 'Questions', progress: 'Progress' };
-const SCREENS = { today, learn, daily, test, tests, review, add, bank, folder, q: question, progress, stubborn, settings, names };
-const TAB = { learn: 'today', daily: 'today', test: 'today', tests: 'today', settings: 'today', names: 'review', folder: 'bank', q: 'bank', stubborn: 'progress' };
+const SCREENS = { today, learn, daily, test, tests, review, add, pdf, bank, folder, q: question, progress, stubborn, settings, features, names };
+const TAB = { learn: 'today', daily: 'today', test: 'today', tests: 'today', settings: 'today', features: 'today', pdf: 'add', names: 'review', folder: 'bank', q: 'bank', stubborn: 'progress' };
 let badge = 0, shown = 0;
 
 function drawTabs(now) {
@@ -58,14 +59,18 @@ window.phoneShared = () => fromOtherApps();
 /** Opened from a reminder or the widget. */
 window.phoneOpen = to => { if (location.hash === '#' + to) go(); else location.hash = to; };
 /** Back in front after a while: the day may have changed. */
-window.phoneBackAgain = () => { if (['today', 'progress', 'settings'].includes(here()[0]) && !document.querySelector('dialog[open]')) go(true); };
+window.phoneBackAgain = () => {
+  const [id, page] = here();
+  // Not where something may be half done, such as pasting a key or Claude's answer.
+  if ((['today', 'progress'].includes(id) || id === 'settings' && !['ai', 'aiupdate'].includes(page)) && !document.querySelector('dialog[open]')) go(true);
+};
 /** Android's back button. Returns false when the app should close. */
 window.phoneBack = () => {
   const d = [...document.querySelectorAll('dialog[open]')].pop();
   if (d) { d.close(); return true; }
   const [id] = here();
   if (id === 'today') return false;
-  if (TABS[id] || ['settings', 'learn', 'daily', 'test', 'tests'].includes(id)) location.hash = 'today'; else history.back();
+  if (TABS[id] || ['learn', 'daily', 'test', 'tests'].includes(id) || id === 'settings' && !here()[1]) location.hash = 'today'; else if (id === 'settings') location.hash = here()[1] === 'aiupdate' ? 'settings/ai' : 'settings'; else if (id === 'pdf') location.hash = 'add'; else history.back();
   return true;
 };
 addEventListener('unhandledrejection', e => say(e.reason?.message ?? 'Something went wrong'));
