@@ -188,6 +188,15 @@ class Store(val db: Db, val now: () -> Instant) {
         Added.New(id)
     }
 
+    /** Puts a question straight into the bank that the person has seen and wants to keep. It belongs to no page and no exam. */
+    fun own(text: String, options: List<String>, answer: Int, explanation: String?, note: String, subject: String?, topic: String?): Long = db.together {
+        val id = freshId()
+        db.run("INSERT INTO question(id, kind, text, options, answer, printed, status, note, explanation, source, subject, topic, checked, created, review, reviewed, changes, fresh, mine, made) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?,1,?,0,?,1,1)",
+            id, Kind.MCQ, text, options.packed(), answer, answer.toString(), Status.VERIFIED.name, note, explanation, if (explanation == null) null else "ai", subject, topic, time, time, time)
+        finder.put(Stored(id, text, options))
+        id
+    }
+
     /** The same number on a neighbouring page of the same file is the same question, cut by a page break. The pages may have been read on different days. */
     private fun sameSpot(q: ReadQuestion, page: Page): Pair<Stored, QuestionMatch>? {
         if (q.number == null) return null

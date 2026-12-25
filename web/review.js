@@ -4,6 +4,7 @@ import { locate, cutOut } from './prepare.js';
 import { h, btn, act, ask, say, hush, count, day, LETTERS, KIND, PARTS, STATE, stateOf, cutting, pageView, thumbs, grow, doubtful, differences, pieces, brief, jobCard, busy, plainEnd, field, maker } from './ui.js';
 import { askButton, readyApp } from './askai.js';
 import { examField } from './exam.js';
+import { practise } from './practice.js';
 
 const GROUP = { look: 'Look closely', ready: 'Ready to approve' }, OTHER = { old: 'Answers that may be out of date', rejected: 'Rejected' }, MANY = { mcq: 'MCQ', written: 'Written questions', note: 'Notes', word: 'Words' };
 /** Why something needs a look of its own. */
@@ -128,7 +129,7 @@ function folders(q, edit) {
 }
 
 /** Where something comes from, in a few words. */
-const origin = (q, seen) => seen?.title ?? (q.own != null ? 'From your text' : seen?.exam ? 'Exam without a name' : seen?.file ? 'From ' + seen.file.replace(/\.pdf$/i, '') : q.made ? 'Made by AI' : 'Not from an exam');
+const origin = (q, seen) => seen?.title ?? (q.facts ? 'From questions in your bank' : q.own != null ? 'From your text' : seen?.exam ? 'Exam without a name' : seen?.file ? 'From ' + seen.file.replace(/\.pdf$/i, '') : q.made ? 'Made by AI' : 'Not from an exam');
 const pager = nav => h('span.row.pager', nav.prev && btn('‹', nav.prev, 'plain', { 'aria-label': 'Previous one' }), h('span.num', nav.place), nav.next && btn('›', nav.next, 'plain', { 'aria-label': 'Next one' }));
 /** The row that decides. body() gives what is saved. */
 const decision = (q, nav, body, check = () => {}) => q.review === 2 ? [btn('Bring back to review', act(async () => { await api('reopen', { ids: [q.id] }); say('It waits for review again'); nav.redo(); }), 'main')] : [
@@ -191,7 +192,7 @@ function paper(q, nav) {
     h('hr'), reason, h('hr'), filed,
     q.seen.filter(s => s !== seen && s.title).length > 0 && h('p.small.soft', 'Also asked in ' + q.seen.filter(s => s !== seen && s.title).map(s => s.title).join(', ')),
     q.similar && h('details', h('summary', 'A similar question is in your bank'), h('p', q.similar.text), h('p.soft', q.similar.options.map((o, i) => `${LETTERS[i]}) ${o}`).join('  '))),
-    h('div.help', askButton(q), btn('Ask the AI again', act(() => again([q], nav.redo)))), bar);
+    h('div.help', askButton(q), q.review === 1 && q.sum && btn('Same type, new numbers', act(async e => { const b = e.currentTarget; b.textContent = 'Making new ones…'; try { await practise(q); } finally { b.textContent = 'Same type, new numbers'; } })), btn('Ask the AI again', act(() => again([q], nav.redo)))), bar);
 }
 
 // ---- notes, words and written questions ----
@@ -254,7 +255,7 @@ function cardPaper(q, nav) {
     h('div.row.small.soft', h('span', h('b', KIND[q.kind]), ', ' + origin(q, seen).replace(/^./, c => c.toLowerCase()), seen?.number != null && `, question ${seen.number}`), pager(nav)),
     q.why === 'problem' ? h('div.note.warn', h('b', WHY_LOOK.problem), h('p', q.note)) : q.why ? h('p.small.state.NEEDS_REVIEW', { style: 'margin:0 0 6px' }, WHY_LOOK[q.why]) : null,
     q.kind === 'written' && picture, head, middle,
-    q.own && h('details.source', { open: !!short }, h('summary', 'Your text'), h('p', q.own)), q.kind !== 'written' && picture && h('details.source', h('summary', 'The page it comes from'), picture),
+    q.own && h('details.source', { open: !!short }, h('summary', q.facts ? 'The questions it was made from' : 'Your text'), h('p', q.own)), q.kind !== 'written' && picture && h('details.source', h('summary', 'The page it comes from'), picture),
     h('hr'), folders(q, edit), h('div.decide.wrap', decision(q, nav, body)));
 }
 

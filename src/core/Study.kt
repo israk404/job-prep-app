@@ -24,7 +24,7 @@ object Shuffle {
     }
 }
 
-data class Goals(val fresh: Int, val test: Int, val cap: Int, val desk: Int, val recall: Double, val exam: LocalDate?, val examName: String?)
+data class Goals(val fresh: Int, val test: Int, val cap: Int, val desk: Int, val exam: LocalDate?, val examName: String?)
 
 /** The daily plan, the learning sessions and what every answer means for the next time. */
 class Study(private val store: Store, private val random: Random = Random.Default) {
@@ -36,15 +36,20 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
         const val USABLE = "q.review = 1 AND q.kind = 'mcq' AND q.answer IS NOT NULL AND q.status <> 'NO_CORRECT_OPTION'"
         /** Everything that can be learned: also notes, words, and written questions that have an answer. */
         const val LEARN = "($USABLE OR (q.review = 1 AND (q.kind IN ('note', 'word') OR (q.kind = 'written' AND q.explanation IS NOT NULL))))"
+        /** Missed before and not known well yet, or put to rest. A question leaves the list of mistakes when it is remembered for three weeks. */
+        const val MISSED = "(c.hold = 1 OR ((c.lapses > 0 OR c.stability < 2) AND c.stability < 21))"
         const val AWAY = 3
         const val STUBBORN = 5
+        /** Aiming at 85% instead of 90% lets the same daily minutes cover far more questions. */
+        private const val RECALL = 0.85
         private const val COUNTED = "mode <> 'again'"
+        private const val WEEK = 7
     }
 
     fun today() = store.day()
 
     fun goals() = Goals(
-        store.setting("goal.new")?.toIntOrNull() ?: 15, store.setting("goal.test")?.toIntOrNull() ?: 10, store.setting("goal.cap")?.toIntOrNull() ?: 60, store.setting("goal.desk")?.toIntOrNull() ?: 20, (store.setting("goal.recall")?.toIntOrNull() ?: 85) / 100.0,
+        store.setting("goal.new")?.toIntOrNull() ?: 15, store.setting("goal.test")?.toIntOrNull() ?: 10, store.setting("goal.cap")?.toIntOrNull() ?: 60, store.setting("goal.desk")?.toIntOrNull() ?: 20,
         store.setting("exam.date")?.let { runCatching { LocalDate.parse(it) }.getOrNull() }, store.setting("exam.name")
     )
 
@@ -120,13 +125,24 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
 
     private fun show(q: Question) = Shown(q, if (q.kind == Kind.MCQ) Shuffle.order(q.options, q.explanation, random) else q.options.indices.toList())
 
-    /** kind: today, more (beyond the goal), mistakes, or a subject code for free practice. */
-    fun session(kind: String, size: Int = 10): List<Shown> {
-        val t = today(); val p = plan()
-        if (kind == "mistakes") return store.questions(", card c WHERE c.question_id = q.id AND $LEARN AND c.hold = 0 AND (c.lapses > 0 OR c.stability < 2) AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t) ORDER BY c.lapses DESC, c.stability LIMIT 60").shuffled(random).take(size).map(::show)
-        // One folder: first what is due or new, then the rest.
-        if (kind in Kind.ALL) return store.questions("LEFT JOIN card c ON c.question_id = q.id WHERE $LEARN AND q.kind = ? AND COALESCE(c.hold, 0) = 0 AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t) ORDER BY CASE WHEN c.due <= $t THEN 0 WHEN c.question_id IS NULL THEN 1 ELSE 2 END, RANDOM() LIMIT $size", kind).shuffled(random).map(::show)
-        if (Subjects.find(kind) != null) return store.questions("WHERE $USABLE AND q.subject = ? AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t) ORDER BY RANDOM() LIMIT $size", kind).map(::show)
+    /** Free practice in one folder: first what is due, then what is new with the often-asked first, then what is fading most. Nothing that was answered today. */
+    private fun folder(size: Int, where: String, vararg args: Any?): List<Shown> = today().let { t ->
+        store.questions("LEFT JOIN card c ON c.question_id = q.id WHERE $LEARN AND $where AND COALESCE(c.hold, 0) = 0 AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t) ORDER BY CASE WHEN c.due <= $t THEN 0 WHEN c.question_id IS NULL THEN 1 ELSE 2 END, " +
+            "CASE WHEN c.question_id IS NOT NULL THEN c.due WHEN q.kind = 'mcq' THEN -(SELECT COUNT(DISTINCT s.exam_id) FROM seen s WHERE s.question_id = q.id) ELSE -2 END, RANDOM() LIMIT $size", *args).shuffled(random).map(::show)
+    }
+
+    /** kind: today, more (beyond the goal), mistakes, week, a kind of card, a subject code, or topic with [subject] and [topic]. */
+    fun session(kind: String, size: Int = 10, subject: String? = null, topic: String? = null): List<Shown> {
+        val t = today()
+        when {
+            kind == "mistakes" -> return store.questions(", card c WHERE c.question_id = q.id AND $LEARN AND c.hold = 0 AND $MISSED AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t) ORDER BY c.lapses DESC, c.stability LIMIT 60").shuffled(random).take(size).map(::show)
+            // What was missed in these days comes first.
+            kind == "week" -> return store.questions("JOIN (SELECT question_id, MAX(grade = 1) AS bad FROM answer WHERE day > ${t - WEEK} AND $COUNTED GROUP BY question_id) a ON a.question_id = q.id LEFT JOIN card c ON c.question_id = q.id WHERE $LEARN AND COALESCE(c.hold, 0) = 0 AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t) ORDER BY a.bad DESC, RANDOM() LIMIT $size").shuffled(random).map(::show)
+            kind == "topic" -> return folder(size, "q.subject = ? AND COALESCE(q.topic, '') = ?", subject.orEmpty(), topic.orEmpty())
+            kind in Kind.ALL -> return folder(size, "q.kind = ?", kind)
+            Subjects.find(kind) != null -> return folder(size, "q.subject = ?", kind)
+        }
+        val p = plan()
         val more = kind == "more"
         var olds = due(if (more) size else minOf(size, (p.oldTarget - p.oldDone).coerceAtLeast(0)), p)
         val news = fresh(if (more) size else (p.freshTarget - p.freshDone).coerceAtLeast(0))
@@ -218,9 +234,9 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
 
     /** Picks the least busy of the days that are equally good for memory, and keeps everything before the exam. */
     private fun place(stability: Double, t: Long, id: Long): Int {
-        // Aiming at 85% instead of 90% lets the same daily minutes cover far more questions. Close to the exam it is 90%.
+        // Close to the exam more is asked of the memory.
         val g = goals(); val left = g.exam?.toEpochDay()?.minus(t)?.takeIf { it > 0 }
-        var days = Fsrs.interval(stability, if (left != null && left <= 45) maxOf(g.recall, 0.9) else g.recall)
+        var days = Fsrs.interval(stability, if (left != null && left <= 45) 0.9 else RECALL)
         if (left != null && left > 2) days = minOf(days, (left - 1).toInt())
         val near = Fsrs.around(days)
         if (near.first == near.last) return days
@@ -252,6 +268,22 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
         store.set("glance", "$slot|$pick")
         return store.question(pick)
     }
+
+    // ---- lists to read ----
+
+    /** [day]: when it was last answered. [missed]: at least one wrong answer or guess in these days. */
+    class Seen(val question: Question, val day: Long, val missed: Boolean)
+
+    /** What the last seven days brought, the newest first. */
+    fun week(): List<Seen> {
+        val t = today()
+        val rows = db.query("SELECT a.question_id, MAX(a.day), MAX(a.grade = 1) FROM answer a JOIN question q ON q.id = a.question_id WHERE a.day > ${t - WEEK} AND $COUNTED AND $LEARN GROUP BY a.question_id ORDER BY 2 DESC, MAX(a.id) DESC LIMIT 1500") { Triple(it.long(0), it.long(1), it.int(2) == 1) }
+        val all = HashMap<Long, Question>(); rows.map { it.first }.chunked(400).forEach { ids -> store.questions("WHERE q.id IN (${ids.joinToString(",")})").forEach { all[it.id] = it } }
+        return rows.mapNotNull { (id, day, bad) -> all[id]?.let { Seen(it, day, bad) } }
+    }
+
+    fun weekCount() = db.count("SELECT COUNT(DISTINCT question_id) FROM answer WHERE day > ${today() - WEEK} AND $COUNTED")
+    fun mistakes() = db.count("SELECT COUNT(*) FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND $MISSED AND $LEARN")
 
     fun hold(id: Long, on: Boolean) = db.run("UPDATE card SET hold = ? WHERE question_id = ?", if (on) 1 else 0, id)
 

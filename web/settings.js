@@ -8,9 +8,9 @@ const ROLE = { READ: 'Reads the pages', LOOK: 'Reads doubtful questions again', 
 const set = (name, value) => api('set', { name, value });
 const back = (to = 'settings') => btn('‹ Back', () => location.hash = to, 'plain back');
 
-export async function settings(go, page) {
+export async function settings(go, page, part) {
   const s = await api('settings'), again = () => go(true);
-  return await ({ goal, reminders, ai, aiupdate, backup }[page] ?? menu)(s, again);
+  return await ({ goal, reminders, ai, aiupdate, backup }[page] ?? menu)(s, again, part);
 }
 
 async function menu(s) {
@@ -35,8 +35,7 @@ function goal(s, again) {
   const pause = [['1', 'Today'], ['3', '3 days'], ['7', '7 days'], ['14', '14 days']];
   const name = h('input', { value: s.own['exam.name'] ?? '', placeholder: 'Bank officer' }), date = h('input', { type: 'date', value: s.own['exam.date'] ?? '' });
   return [back(), h('h1', 'Daily goal and exam'), h('div.card', seg, h('p.small.soft', { style: 'margin-top:10px' }, 'Five answers always keep the day, whatever the goal is. When many old questions are due, the app gives fewer new ones.'),
-    h('details', h('summary', 'Set exact numbers'), h('div.two', num('New questions', 'new', s.goals.new), num('Old questions, at most', 'cap', s.goals.cap), num('Daily test', 'test', s.goals.test), num('Review desk', 'desk', s.goals.desk)),
-      field('How well to remember', h('select', { onchange: act(async e => { await set('goal.recall', e.target.value); say('Saved'); }) }, [[80, '80%: covers the most questions'], [85, '85%: a good balance'], [90, '90%: more repetition, fewer new questions']].map(([v, t]) => h('option', { value: String(v), selected: s.goals.recall === v }, t))))),
+    h('details', h('summary', 'Set exact numbers'), h('div.two', num('New questions', 'new', s.goals.new), num('Old questions, at most', 'cap', s.goals.cap), num('Daily test', 'test', s.goals.test), num('Review desk', 'desk', s.goals.desk))),
     h('details', { open: !!s.pausedUntil }, h('summary', s.pausedUntil ? `Paused until ${day(dateOf(s.pausedUntil))}` : 'Ill or travelling? Pause'), h('p.soft', 'Your streak waits and no reminders come.'), h('div.actions', pause.map(([n, t]) => btn(t, act(async () => { await api('pauseDays', { days: +n }); await device('refresh'); say('Paused'); }, again))), s.pausedUntil && btn('End the pause', act(async () => { await api('pauseDays', { days: 0 }); await device('refresh'); say('Welcome back'); }, again), 'main')))),
     h('h2', 'Next exam'), h('div.card', h('div.two', field('Name', name), field('Date', date)), h('p.small.soft', { style: 'margin-top:10px' }, 'Every learned question comes back at least once before this day.'), h('div.actions', btn('Save', act(async () => { await set('exam.name', name.value); await set('exam.date', date.value); await device('refresh'); say('Saved'); }, again), 'main'), s.own['exam.date'] && btn('Remove', act(async () => { await set('exam.name', ''); await set('exam.date', ''); await device('refresh'); }, again), 'plain')))];
 }
@@ -73,14 +72,12 @@ function ai(s, again) {
   const shown = s.keys.filter((k, i) => i < 3 || k.end || k.address), more = s.keys.filter(k => !shown.includes(k)), names = Object.fromEntries(s.keys.map(k => [k.provider, k.name]));
   const limit = h('input', { type: 'number', step: '0.5', min: 0, value: s.limit, inputmode: 'decimal' });
   const app = s.own['ask.app'] ?? 'chatgpt', apps = h('div.seg', Object.entries(APPS).map(([k, t]) => btn(k === 'other' ? 'Other' : t, act(async () => { await set('ask.app', k); useApp(k); say(k === 'other' ? 'Your phone will ask which app' : `The button opens ${t} now`); }, again), '', { 'aria-pressed': String(app === k) })));
-  const own = j => {
-    const m = h('input', { value: j.now?.model ?? '', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Model' }), p = h('select', { 'aria-label': 'Company' }, s.keys.map(k => h('option', { value: k.provider, selected: k.name === j.now?.company }, k.name)));
-    return h('div', { style: 'margin-bottom:18px' }, h('b', ROLE[j.role]), p, h('div', { style: 'height:8px' }), m, h('div.actions', { style: 'margin-top:8px' }, btn('Save', act(async () => { await set('model.' + j.role, p.value + '|' + m.value); say('Saved'); }, again)), j.own && btn('Use the usual one', act(() => set('model.' + j.role, ''), again))));
-  };
+  const own = s.ai.jobs.filter(j => j.own);
   return [back(), h('h1', 'AI'),
     h('h2', 'Keys'), h('div.card', h('p.small.soft', 'Keys stay on this phone, locked by Android. They are never put in a backup.'), shown.map(keyRow), more.length > 0 && h('details', h('summary', 'Other companies'), more.map(keyRow)), h('label.button.wide', { style: 'margin-top:6px' }, 'Import keys from a JSON file', filePicker('.json,application/json,text/plain', false, async ([f]) => { const r = await api('importKeys', { text: await f.text() }); say(`Saved: ${r.saved.map(p => names[p]).join(', ')}` + (r.extra ? '. Only one key per company is used.' : '')); await again(); }))),
     h('h2', 'Models'), h('div.card', h('p.small.soft', `The list is from ${day(s.ai.date)}. The app chooses by your keys.`), h('div.lines', s.ai.jobs.map(j => h('div.plainline', h('span.small.soft', ROLE[j.role]), h('br'), j.now ? h('b', j.now.model) : 'Not used, add a second key', j.now && h('span.small.soft', h('br'), `${j.now.company}, ${priced(j.now)}`)))),
-      h('div.actions', btn('Update the models', () => location.hash = 'settings/aiupdate', 'main')), h('details', h('summary', 'Choose a model yourself'), h('p.small.soft', 'Only needed when you want something else than the list says.'), s.ai.jobs.map(own))),
+      own.length > 0 && h('p.small.soft', { style: 'margin-top:12px' }, `You chose ${own.length === 1 ? 'one of them' : 'some of them'} yourself in an earlier version. `, btn('Use the list instead', act(async () => { for (const j of own) await set('model.' + j.role, ''); say('The app chooses from the list again'); }, again), 'inline')),
+      h('div.actions', btn('Update the models', () => location.hash = 'settings/aiupdate', 'main'))),
     h('h2', 'Cost'), h('div.card', h('div.row', h('span', 'Spent this month'), h('b.num', money(s.spent))), field('Stop when a month reaches (US dollars)', limit), h('div.actions', { style: 'margin-top:8px' }, btn('Save limit', act(async () => { await set('limit', limit.value); say('Limit saved'); }, again))),
       s.freeToday > 0 && h('p.small.soft', { style: 'margin-top:12px' }, `${count(s.freeToday, 'free Gemini request')} used today`),
       s.usage.length > 0 && h('details', h('summary', 'Last 30 days'), s.usage.map(u => h('div.row.small', h('span', `${u.model} (${count(u.requests, 'request')})`), h('span.num', u.cost ? money(u.cost) : 'free'))))),
@@ -136,7 +133,7 @@ export async function saveToDrive() {
   if (yes === 'yes') { await api('driveSaved'); say('Good. I remind you again in a week if there is something new.'); }
 }
 
-async function backup(s, again) {
+async function backup(s, again, part) {
   const [backups, state] = await Promise.all([api('backups'), device('backupState')]);
   const place = (ok, title, text) => h('div.row.check', h('span', (ok ? '✓ ' : '') + title, h('br'), h('span.small.soft', text)));
   return [back(), h('h1', 'Backup'),
@@ -145,10 +142,10 @@ async function backup(s, again) {
       place(!!s.lastBackup, 'In the app', s.lastBackup ? `By itself, ${when(s.lastBackup)}. The last 15 are kept.` : 'Made by itself after your first import'),
       onPhone && place(!!s.lastOutside, 'On the phone', s.lastOutside ? `By itself, ${when(s.lastOutside)}, in ${state?.folder ?? 'the folder Download, Job Prep'}. It stays if you uninstall the app.` : 'Follows with the next backup'),
       onPhone && place(state?.google === true, 'Google account', state?.google === false ? 'Off. Switch on phone backup in Settings, Google, Backup. Then Android keeps a hidden copy, and it can come back when you install the app again.' : 'Android keeps a hidden copy when phone backup is on (Settings, Google, Backup). It can come back when you install the app again.')),
-    h('div.actions', btn('Back up now', act(async () => say(await api('backupNow') ?? 'Backup made and checked'), again)), onPhone && btn('Save somewhere else', act(async () => { if (await device('saveCopy')) say('Copy saved'); })), onPhone && btn('Change the phone folder', act(async () => { if (await device('pickFolder')) say('Folder chosen. Backups go there too.'); }, again), 'plain')),
-    h('h2', 'Bring something back'), h('div.card', h('label.button.wide', 'Choose a backup file', filePicker('.zip,application/zip,application/octet-stream', false, async ([f]) => restore(() => base64(f).then(data => api('offer', { data })), again))), h('p.small.soft', { style: 'margin:10px 0 0' }, 'From Google Drive too: open the menu ☰ in the file window and choose Drive.'),
-      backups.length > 0 && h('details', h('summary', 'Backups in the app'), backups.map(b => h('div.row', { style: 'margin-bottom:8px' }, h('span', when(b.time), h('br'), h('span.small.soft', count(b.questions, 'question'))), btn('Bring back', act(() => restore(() => api('offerOwn', { name: b.name }), again))))))),
-    ];
+    h('details', { open: part === 'more' }, h('summary', 'More: bring a backup back, other copies'),
+      h('h3', 'Bring something back'), h('p.small.soft', { style: 'margin:4px 0 10px' }, 'From a file, or from one of the last 15 copies in the app.'), h('label.button.wide', 'Choose a backup file', filePicker('.zip,application/zip,application/octet-stream', false, async ([f]) => restore(() => base64(f).then(data => api('offer', { data })), again))), h('p.small.soft', { style: 'margin:10px 0 0' }, 'From Google Drive too: open the menu ☰ in the file window and choose Drive.'),
+      backups.length > 0 && h('details', h('summary', 'Copies in the app'), backups.map(b => h('div.row', { style: 'margin-bottom:8px' }, h('span', when(b.time), h('br'), h('span.small.soft', count(b.questions, 'question'))), btn('Bring back', act(() => restore(() => api('offerOwn', { name: b.name }), again)))))),
+      h('h3', { style: 'margin-top:22px' }, 'Other copies'), h('div.actions', btn('Back up now', act(async () => say(await api('backupNow') ?? 'Backup made and checked'), again)), onPhone && btn('Save somewhere else', act(async () => { if (await device('saveCopy')) say('Copy saved'); })), onPhone && btn('Change the phone folder', act(async () => { if (await device('pickFolder')) say('Folder chosen. Backups go there too.'); }, again), 'plain')))];
 }
 
 /** The two databases are separate, so either can come back alone. */

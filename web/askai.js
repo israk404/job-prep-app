@@ -25,6 +25,18 @@ ${q.options.filter(Boolean).map(l => '- ' + plain(l)).join('\n')}${q.explanation
 
 Check whether it is right. If something in it can change with time, look up the newest facts on the web. Then explain it in simple words, give me an easy way to remember it, and tell me what an exam could ask about it. Answer in the language of the text.`;
 
+/** A whole topic explained by the other AI, with the person's own weak points. */
+const lesson = t => `I prepare for government job exams in Bangladesh, such as BCS, bank and primary school. Teach me the topic “${t.topic}” of the subject “${t.name}”, in simple words, as a good teacher would.
+
+1. What exams ask most often about it.
+2. The ${t.subject === 'math' ? 'rules and formulas with one short worked example each, and the quickest way in the exam hall' : t.makes === 'word' ? 'words and phrases that are asked most, each with its meaning and one example' : ['bangla', 'english'].includes(t.subject) ? 'rules with short examples, and the exceptions' : 'facts in short lines, with names, years and numbers. Look up the newest ones on the web where they can change'}.
+3. What is easily confused, and an easy way to remember it.
+4. Five typical MCQs with their answers at the end.${t.missed.length ? `\n\nI got these wrong, so explain them well:\n${t.missed.map(x => '- ' + x).join('\n')}` : ''}
+
+Answer in Bangla${t.subject === 'english' ? ', with the examples in English' : ''}.`;
+
+export const lessonButton = t => btn(app === 'other' ? 'Let another AI teach me this topic' : `Let ${APPS[app] ?? 'ChatGPT'} teach me this topic`, act(() => handOver(app, lesson(t))));
+
 /** Opens the chosen app with some text. The text is copied as well, in case the app does not take it over. */
 export async function handOver(which, text, image) {
   if (onPhone) return device('askAi', { app: which, text, image });

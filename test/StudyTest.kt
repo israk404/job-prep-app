@@ -1,4 +1,7 @@
 import com.israk.jobprep.core.*
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -126,6 +129,54 @@ class StudyTest {
         assertEquals(listOf("word"), study.session("word").map { it.question.kind }.distinct()); assertEquals(listOf(written), study.session("written").map { it.question.id })
         // Tests, pop-ups and the home screen ask only questions with options.
         assertTrue(tests.items(tests.daily()).all { it.shown.question.kind == "mcq" }); store.set("pop.on", "1"); repeat(20) { store.set("pop.open", null); study.popup()?.let { assertEquals("mcq", it.question.kind) } }
+    }
+
+    /** Gives every question of [fill] one of four topics. */
+    private fun topics(store: Store) = store.db.run("UPDATE question SET topic = 'বিষয় ' || ((id / 10) % 4) WHERE topic = 'x'")
+
+    @Test fun oneTopicAfterTheOther() {
+        var now = LocalDateTime.of(2027, 1, 1, 20, 0).atZone(ZoneId.systemDefault()).toInstant(); fun tomorrow() { now = now.plusSeconds(86400) }
+        val a = app(dir, null, { now }); val store = a.store; fill(store, 400); topics(store); val study = a.study; val t = a.topics
+        assertEquals(400, t.states().sumOf { it.all }); assertEquals(0, t.states().sumOf { it.met }); assertEquals(40, t.states("bangla").sumOf { it.all })
+        val first = t.next()!!; assertTrue("where most can be won: ${first.subject}", first.subject in setOf("bangla", "english", "math")); assertEquals(first.topic, t.next()!!.topic)
+        fun play(n: Int, know: Boolean = true) = study.session("topic", n, first.subject, first.topic).also { l -> l.forEach { study.answer(it.question.id, if (know) it.question.answer else null, null, 1000, "session") } }
+        val round = play(6); assertEquals(6, round.size); assertTrue(round.all { it.question.subject == first.subject && it.question.topic == first.topic }); assertEquals(6, t.states(first.subject, first.topic).single().met)
+        assertTrue("nothing twice on one day", play(100).none { x -> round.any { it.question.id == x.question.id } }); assertEquals(0, study.session("topic", 10, first.subject, first.topic).size)
+        assertEquals("all of it was learned today, so it is known for now", true, t.states(first.subject, first.topic).single().mastered); val second = t.next()!!
+        assertNotEquals(first.subject to first.topic, second.subject to second.topic); assertNotEquals("another subject for a change", first.subject, second.subject)
+        repeat(3) { tomorrow(); assertEquals("it stays for some days", second.topic, t.next()!!.topic) }; tomorrow(); val third = t.next()!!; assertNotEquals("left alone, so another one comes", second.subject to second.topic, third.subject to third.topic)
+        // The person may ask for another one, again and again, and sees each only once in a round.
+        val seen = (1..12).map { t.next(skip = true)!!.let { it.subject to it.topic } }; assertEquals(12, seen.toSet().size)
+        // What is due comes before what is new.
+        repeat(20) { tomorrow() }; val due = study.session("topic", 5, first.subject, first.topic); assertEquals(5, due.size); assertTrue(due.all { store.db.count("SELECT COUNT(*) FROM card WHERE question_id = ${it.question.id}") == 1 })
+        val page = a.topics.page(first.subject, first.topic).jsonObject; assertEquals("10", page["all"]!!.jsonPrimitive.content); assertEquals("0", page["new"]!!.jsonPrimitive.content); assertEquals("10", page["due"]!!.jsonPrimitive.content)
+        assertEquals(4, a.topics.subject("bangla").jsonObject["topics"]!!.jsonArray.size)
+    }
+
+    @Test fun theLastSevenDaysAndTheMistakes() {
+        var now = LocalDateTime.of(2027, 1, 1, 20, 0).atZone(ZoneId.systemDefault()).toInstant()
+        val a = app(dir, null, { now }); val store = a.store; fill(store, 60); val study = a.study
+        fun q(n: Int) = store.question(n.toLong())!!
+        fun say(n: Int, right: Boolean, mode: String = "session") = study.answer(n.toLong(), if (right) q(n).answer else (q(n).answer!! + 1) % 4, null, 1000, mode)
+        say(1, true); say(2, false); say(2, true, "again"); now = now.plusSeconds(3 * 86400); say(1, true); say(3, true); now = now.plusSeconds(5 * 86400); say(4, false); say(4, true, "again")
+        val w = study.week(); assertEquals("question 2 is eight days old", listOf(4L, 3L, 1L), w.map { it.question.id }); assertEquals(listOf(true, false, false), w.map { it.missed }); assertEquals(3, study.weekCount())
+        assertEquals("missed ones first, none of today", listOf(1L, 3L), study.session("week").map { it.question.id }.sorted())
+        // Missed the first time is a mistake until it was right once more. Missed again it stays until it is remembered for three weeks.
+        assertEquals(2, study.mistakes()); assertEquals(listOf(2L), study.session("mistakes").map { it.question.id })
+        now = now.plusSeconds(86400); say(4, true); assertEquals(1, study.mistakes()); say(2, false); assertEquals(1, store.db.count("SELECT lapses FROM card WHERE question_id = 2"))
+        var days = 0; while (study.mistakes() > 0 && days < 90) { now = now.plusSeconds(86400); days++; if (store.db.count("SELECT COUNT(*) FROM card WHERE question_id = 2 AND due <= ${study.today()}") == 1) say(2, true) }
+        assertTrue("it left the list after $days days", days in 3..60)
+        study.hold(3, true); assertEquals(0, study.mistakes()); val list = a.call("mistakes", kotlinx.serialization.json.JsonObject(emptyMap())).jsonArray; assertEquals(1, list.size); assertEquals("true", list[0].jsonObject["hold"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun guessingIsCountedApart() {
+        var now = LocalDateTime.of(2027, 1, 1, 20, 0).atZone(ZoneId.systemDefault()).toInstant()
+        val a = app(dir, null, { now }); val store = a.store; fill(store, 100); val study = a.study; val tests = a.tests
+        val id = tests.model(kotlinx.serialization.json.buildJsonObject { put("count", kotlinx.serialization.json.JsonPrimitive(20)); put("negative", kotlinx.serialization.json.JsonPrimitive("0.5")) }); val items = tests.items(id)
+        fun mark(i: Int, right: Boolean, unsure: Boolean) = tests.mark(id, items[i].position, items[i].shown.question.answer!!.let { if (right) it else (it + 1) % 4 }, unsure)
+        for (i in 0..9) mark(i, true, false); for (i in 10..12) mark(i, true, true); for (i in 13..16) mark(i, false, true); mark(17, false, false); tests.mark(id, items[18].position, null, true); assertEquals("an open test does not count", 0 to 0, tests.luck()); tests.finish(id)
+        val s = tests.score(id); assertEquals(13, s.right); assertEquals(5, s.wrong); assertEquals(2, s.skipped); assertEquals(3 to 4, s.luck); assertEquals(3 to 4, tests.luck()); assertEquals(10.5, s.marks, 1e-9)
+        assertEquals("right, but only guessed: it is learned", 3, (10..12).count { store.db.count("SELECT COUNT(*) FROM card WHERE question_id = ${items[it].shown.question.id}") == 1 }); assertEquals("right and sure: it stays new", 0, (0..9).count { store.db.count("SELECT COUNT(*) FROM card WHERE question_id = ${items[it].shown.question.id}") == 1 })
     }
 
     @Test fun questionsAreFoundOnTheirPage() {

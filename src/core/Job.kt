@@ -1,5 +1,6 @@
 package com.israk.jobprep.core
 
+import com.israk.jobprep.core.Reading.text
 import kotlinx.serialization.json.*
 
 /** [resting]: nothing can be done right now, for example without internet, so the phone may sleep. */
@@ -137,6 +138,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         check()
         checkCards()
         sort()
+        sortTopics()
     }
 
     /** Nothing to read yet: the phone is still getting the pages ready. */
@@ -206,7 +208,8 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
             ?: return fail(pages, "The AI's reply for this page could not be understood.")
         // It only looked like questions, so some are made after all.
         if (none && copied.questions.isEmpty() && copied.left.isEmpty()) make = batch.makes
-        val new = if (make.isEmpty()) ReadPage(null, emptyList()) else fetch(makers(images.isNotEmpty()), "make", Making.prompt(first.mode, texts, next, make, limits, none)) ?: return fail(pages, "The AI's reply for this page could not be understood.")
+        val home = belongs(first)
+        val new = if (make.isEmpty()) ReadPage(null, emptyList()) else fetch(makers(images.isNotEmpty()), "make", Making.prompt(first.mode, texts, next, make, limits, none, home?.takeIf { it.many && it.topic != null }?.let { Making.About(it.topic!!, it.rules) })) ?: return fail(pages, "The AI's reply for this page could not be understood.")
         val result = ReadPage(copied.heading, copied.questions + new.questions.filter { (if (it.written) Kind.WRITTEN else Kind.MCQ) in make }, new.notes, new.words, copied.left)
         // Whatever the AI did, only the numbers the person asked for are taken.
         val (over, mine) = result.questions.filter { Kind.WRITTEN in batch.makes || !it.written }.filter { Kind.MCQ in batch.makes || it.written }.partition { !it.made && limits.outside(it.number) }
@@ -222,20 +225,26 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
             fun note(a: Store.Added) { when (a) { is Store.Added.New -> added++; is Store.Added.Known -> known++ } }
             for ((q, doubt, unsure) in looked) {
                 if (q.question.isBlank() && q.options.all { it.isBlank() }) continue
-                val home = if (pages.size == 1) first else BanglaText.grams(q.question + q.options.joinToString(" "), 4).let { g -> pages[grams.indices.maxByOrNull { i -> g.count { x -> x in grams[i] } }!!] }
-                note(store.add(q, home, doubt, unsure, exam))
+                val on = if (pages.size == 1) first else BanglaText.grams(q.question + q.options.joinToString(" "), 4).let { g -> pages[grams.indices.maxByOrNull { i -> g.count { x -> x in grams[i] } }!!] }
+                note(store.add(q, on, doubt, unsure, exam))
             }
-            if (Kind.NOTE in batch.makes) result.notes.forEach { note(store.add(it, first)) }
-            if (Kind.WORD in batch.makes) result.words.forEach { note(store.add(it, first)) }
+            // The questions something was made from have been filed by the person already.
+            fun settleIn(a: Store.Added) { if (a is Store.Added.New && home?.subject != null) db.run("UPDATE question SET subject = ?, topic = ?, mine = 1 WHERE id = ?", home.subject, home.topic, a.id) }
+            if (Kind.NOTE in batch.makes) result.notes.forEach { n -> store.add(n, first).let { a -> note(a); settleIn(a) } }
+            if (Kind.WORD in batch.makes) result.words.forEach { w -> store.add(w, first).let { a -> note(a); settleIn(a) } }
             pages.forEach { store.locate(it.id) }
             val h = result.heading?.let { heading(it).toString() }
             // Pages that were read together also come back together. An empty list marks the others as not taken as a whole.
             val out = left.ifEmpty { null }?.let { l -> buildJsonArray { l.forEach { x -> addJsonObject { put("n", x.what); put("why", x.why); if (pages.size > 1) putJsonArray("with") { pages.forEach { add(it.id) } } } } }.toString() }
-            pages.forEachIndexed { i, p -> db.run("UPDATE page SET state = 'done', problem = NULL, heading = ?, omitted = ? WHERE id = ?", if (i == 0) h else null, if (i == 0) out else out?.let { "[]" }, p.id) }
+            pages.forEachIndexed { i, p -> db.run("UPDATE page SET state = 'done', problem = NULL, heading = CASE WHEN mode = 'typed' THEN COALESCE(?, heading) ELSE ? END, omitted = ? WHERE id = ?", if (i == 0) h else null, if (i == 0) h else null, if (i == 0) out else out?.let { "[]" }, p.id) }
             progress = progress.copy(added = progress.added + added, known = progress.known + known)
         }
         if (result.empty && left.isEmpty()) pages.forEach { p -> blank += db.one("SELECT name, kind FROM file WHERE id = ?", p.file) { f -> if (p.mode == "typed") "“${f.text(0)}”" else f.text(0)!!.removeSuffix(".pdf") + if (f.text(1) == "pdf") ", page ${p.no}" else "" }.orEmpty() }
     }
+    /** What a typed page remembers when it was made from questions of the bank. [many]: from a whole topic, not from one question. */
+    private class Home(val subject: String?, val topic: String?, val many: Boolean) { val rules get() = many && subject == "math" }
+    private fun belongs(p: Page): Home? = if (p.mode != "typed") null else db.one("SELECT heading FROM page WHERE id = ?", p.id) { it.text(0) }?.let(Reading::jsonIn)?.let { o -> (o["from"] as? JsonArray)?.let { Home(o["subject"].text(), o["topic"].text(), it.size > 1) } }
+
     /** Pages that gave nothing in this run. */
     private val blank = mutableListOf<String>()
 
@@ -442,10 +451,10 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
             if (batch.isEmpty()) break
             progress = progress.copy(stage = "Checking notes and words", done = done, total = total)
             // The person's own text goes along, so the cards can be compared with it.
-            val from = batch.filter { it.kind != Kind.WORD }.mapNotNull { it.pageId }.distinct().mapNotNull { p -> store.pages("id = ? AND mode <> 'image'", p).firstOrNull() }
+            val from = batch.filter { it.kind != Kind.WORD }.mapNotNull { it.pageId }.distinct().mapNotNull { p -> store.pages("id = ? AND mode <> 'image'", p).firstOrNull() }.filter { belongs(it)?.rules != true }
             val items = batch.mapIndexed { i, q -> Making.Item(i + 1, q.kind, q.text, q.options, q.explanation, from.indexOfFirst { it.id == q.pageId && q.kind != Kind.WORD }.takeIf { it >= 0 }) }
             var checks = emptyMap<Int, Making.Check>()
-            optional { checks = Making.parseChecks(ask(models, "check cards", Making.checkPrompt(items, from.map { it.text.take(3000) }), emptyList(), true).second) }
+            optional { checks = Making.parseChecks(ask(models, "check cards", Making.checkPrompt(items, from.map { it.text.take(5000) }), emptyList(), true).second) }
             db.together {
                 batch.forEachIndexed { i, q ->
                     val c = checks[i + 1]
@@ -484,6 +493,24 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
             done += part.size
         }
     }
+
+    /** Finds a topic for approved questions that have none. The person asks for it, one subject at a time. */
+    private fun sortTopics() {
+        val subject = Subjects.find(store.setting(TOPICS)) ?: return
+        val ids = db.query("SELECT q.id FROM question q WHERE q.review = 1 AND q.subject = ? AND COALESCE(q.topic, '') = '' ORDER BY q.id", subject.code) { it.long(0) }
+        val model = ai.model(Role.FIRST) ?: return
+        var done = 0
+        for (part in ids.chunked(SORT)) {
+            progress = progress.copy(stage = "Sorting by topic", done = done, total = ids.size)
+            val list = part.mapNotNull(store::question)
+            val found = Answers.parseTopics(subject, ai.ask(model, "sort", Answers.topicPrompt(subject, list.mapIndexed { i, q -> ToSolve(i + 1, q.text, q.options) })))
+            db.together { list.forEachIndexed { i, q -> found[i + 1]?.let { db.run("UPDATE question SET topic = ? WHERE id = ?", it, q.id) } } }
+            done += part.size; steps++
+        }
+        store.set(TOPICS, null)
+    }
+    private val TOPICS = "sort.topics"
+    fun topicsOf(subject: String) = store.set(TOPICS, subject)
 
     /** Files clear cases by their words alone, without any AI. Returns how many. */
     fun sortByWords(): Int = db.together {

@@ -3,6 +3,7 @@ import { api, device } from './phone.js';
 import { h, btn, act, ask, count, dateOf, day, say, field, jobCard } from './ui.js';
 import { saveToDrive } from './settings.js';
 import { rowsOf } from './learn.js';
+import { topicRow } from './topic.js';
 
 const DAY = ['S', 'M', 'T', 'W', 'T', 'F', 'S'], MARK = { KEPT: 'kept', COMPLETE: 'full', SPARE: 'spare', PAUSE: 'paused', MISSED: 'missed', TODAY: 'now', NONE: '' };
 const WORD = { KEPT: 'kept', COMPLETE: 'goal reached', SPARE: 'a spare day was used', PAUSE: 'paused', MISSED: 'missed', TODAY: 'today', NONE: 'before you began' };
@@ -20,14 +21,18 @@ export async function today(go) {
   }
   const learnLeft = t.left > 0, deskLeft = t.desk.target > t.desk.done, testLeft = t.test.needed && !t.test.done;
   const next = learnLeft ? [t.fresh.done + t.old.done ? 'Go on with ten questions' : 'Start with ten questions', 'learn/today'] : testLeft ? [`Take the daily test, ${t.test.size} questions`, 'daily'] : deskLeft ? [`Review ${count(t.desk.target - t.desk.done, 'question')}`, 'review'] : null;
-  const streak = h('section.streak', t.streak ? h('div', h('p.big.num', String(t.streak)), h('p', t.streak === 1 ? 'day in a row' : 'days in a row')) : h('p', { style: 'font-weight:600;font-size:18px;max-width:130px;line-height:1.35' }, 'A new streak starts today'), h('div', week(t), h('p.small.soft', spare(t))));
+  const waiting = chores(t, redo), streak = h('section.streak', t.streak ? h('div', h('p.big.num', String(t.streak)), h('p', t.streak === 1 ? 'day in a row' : 'days in a row')) : h('p', { style: 'font-weight:600;font-size:18px;max-width:130px;line-height:1.35' }, 'A new streak starts today'), h('div', week(t), h('p.small.soft', spare(t))));
   const sheet = h('section.sheet', h('div.row', h('h2', t.complete ? 'Today’s sheet is full' : 'Today’s sheet'), t.minutes > 0 && !t.complete && h('span.soft.num', `about ${t.minutes} min`)), rowsOf(t), !rowsOf(t).some(Boolean) && h('p.soft', t.desk.waiting ? 'Approve something in Review, then learning can begin.' : 'Nothing is due today.'),
     next ? btn(next[0], () => location.hash = next[1], 'main wide') : t.approved > 0 && btn('Practise more', () => location.hash = 'learn/more', 'wide'),
-    !t.complete && t.work < t.least && h('p.small.soft.center', `${count(t.least - t.work, 'answer')} keep the day. The rest is for the goal.`));
+    !t.complete && t.work < t.least && h('p.small.soft.center', `${count(t.least - t.work, 'answer')} ${t.least - t.work === 1 ? 'keeps' : 'keep'} the day. The rest is for the goal.`));
   return [top, notice, NEW[version] && s.own['seen.version'] !== version && fresh(version, redo), news(t), t.away >= 3 && t.work < t.least && h('div.note', h('b', 'Good to see you again. '), `After ${count(t.away, 'day')} away today is a short day. Nothing has piled up: the oldest questions wait their turn.`), t.approved > 0 && s.own['start.done'] !== '1' && setup(s, redo), streak, sheet,
     (t.hasKey || t.job.running) && (t.job.running || t.job.phone || t.job.queued || t.job.looks || t.job.unchecked || t.job.unsorted) && jobCard(t.job, redo),
-    h('nav.more', { 'aria-label': 'More ways to learn' }, t.desk.waiting > 0 && line('Review desk', `${t.desk.waiting} waiting`, 'review'), t.approved > 0 && line('Model test', t.model ? 'one is open' : 'choose time and size', 'tests'), t.mistakes > 0 && line('Practise your mistakes', String(t.mistakes), 'learn/mistakes'), t.outdated > 0 && line('Answers that may be out of date', String(t.outdated), 'review/old'), t.unnamed > 0 && line('Exams without a name', String(t.unnamed), 'names'), t.job.undecided > 0 && line('Pages you may already have', String(t.job.undecided), 'add/left'), t.job.omitted > 0 && line('Questions that were left out', `on ${count(t.job.omitted, 'page')}`, 'add/left'), t.job.failed > 0 && line('Pages that could not be read', String(t.job.failed), 'add/left'), t.driveDue && line('Save your data to Google Drive', t.lastDrive ? `last on ${day(t.lastDrive)}` : 'not saved yet', null, act(saveToDrive, redo)))];
+    h('nav.more', { 'aria-label': 'More ways to learn' }, t.topic && topicRow(t.topic, t.topic.topic, 'Next topic, ' + t.topic.name), t.lately > 0 && line('Last seven days', String(t.lately), 'week'), t.mistakes > 0 && line('Your mistakes', String(t.mistakes), 'mistakes'), t.approved > 0 && line('Model test', t.model ? 'one is open' : 'choose time and size', 'tests')),
+    waiting.some(Boolean) && [h('h2', 'Waiting for you'), h('nav.more', { 'aria-label': 'Waiting for you' }, waiting)]];
 }
+
+/** Work with the bank itself, apart from learning. */
+const chores = (t, redo) => [t.desk.waiting > 0 && line('Review desk', `${t.desk.waiting} waiting`, 'review'), t.outdated > 0 && line('Answers that may be out of date', String(t.outdated), 'review/old'), t.unnamed > 0 && line('Exams without a name', String(t.unnamed), 'names'), t.job.undecided > 0 && line('Pages you may already have', String(t.job.undecided), 'add/left'), t.job.omitted > 0 && line('Questions that were left out', `on ${count(t.job.omitted, 'page')}`, 'add/left'), t.job.failed > 0 && line('Pages that could not be read', String(t.job.failed), 'add/left'), t.driveDue && line('Save your data to Google Drive', t.lastDrive ? `last on ${day(t.lastDrive)}` : 'not saved yet', null, act(saveToDrive, redo))];
 
 const line = (label, side, to, run) => btn([h('span', label), h('span.soft.num', side)], run ?? (() => location.hash = to), 'folder');
 const gear = () => { const s = h('span'); s.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></svg>'; return s; };
@@ -40,7 +45,7 @@ const spare = t => t.pausedUntil ? 'Paused. Your streak waits.' : t.spare === 0 
 const news = t => t.popups > 0 && !t.complete && h('p.small.soft', `Yesterday’s goal was missed, so up to ${count(t.popups, 'pop-up question')} may appear today. Finishing today’s sheet clears them.`);
 
 /** Told once after an update, because new things are easy to miss. */
-const NEW = { '0.4.0': ['Press Start and close the app: the work goes on, and a notice tells you when it is ready', 'Add: choose exam, year and question numbers, and tell the AI what to skip', 'Notes with hidden words, and word cards, in your daily sheet', 'Share or mark text in any app and send it to Job Prep', 'Review has only two groups: Look closely, and Ready to approve'] };
+const NEW = { '0.5.0': ['Every topic has its own page: notes to read, questions, and how much you know', 'Make short notes from all questions of a topic', 'Maths: “Show the steps” and “Same type, new numbers” under the answer', 'Last seven days, and one list for your mistakes', 'In a model test tap “Not sure”, and see whether guessing wins or loses marks'], '0.4.0': ['Press Start and close the app: the work goes on, and a notice tells you when it is ready', 'Add: choose exam, year and question numbers, and tell the AI what to skip', 'Notes with hidden words, and word cards, in your daily sheet', 'Share or mark text in any app and send it to Job Prep', 'Review has only two groups: Look closely, and Ready to approve'] };
 const fresh = (version, redo) => h('section.note', h('h3', 'New in this version'), h('ul.news', NEW[version].map(x => h('li', x))), h('div.actions', btn('See everything', act(async () => { await api('set', { name: 'seen.version', value: version }); location.hash = 'features'; }), 'main'), btn('OK', act(() => api('set', { name: 'seen.version', value: version }), redo), 'plain')));
 
 /** After a new installation: the copy Android kept in the person's Google account. */
@@ -50,7 +55,7 @@ const back = (f, redo) => h('section.note', h('h3', 'Welcome back'), h('p', `A c
 /** The very first steps, in the order they are needed. */
 function first(t) {
   const step = (n, title, text, label, to, ok) => h('li' + (ok ? '.ok' : ''), h('b', title), h('p.soft', ok ? 'Done' : text), !ok && btn(label, () => location.hash = to, n === 1 || t.hasKey ? 'main' : ''));
-  return h('section', h('p', 'Turn your question papers and notes into a daily habit.'), h('ol.steps', step(1, 'Add your AI key', 'One free Gemini key is enough to begin.', 'Add key', 'settings/ai', t.hasKey), step(2, 'Add question papers or notes', 'Photos, PDFs or text.', 'Add', 'add', false), h('li', h('b', 'Review them'), h('p.soft', 'You approve everything before it is used.')), h('li', h('b', 'Learn a little each day'), h('p.soft', 'Five questions keep the day. The app brings each one back just before you would forget it.'))));
+  return h('section', h('p', 'Turn your question papers and notes into a daily habit.'), h('ol.steps', step(1, 'Add your AI key', 'One free Gemini key is enough to begin.', 'Add key', 'settings/ai', t.hasKey), step(2, 'Add question papers or notes', 'Photos, PDFs or text.', 'Add', 'add', false), h('li', h('b', 'Review them'), h('p.soft', 'You approve everything before it is used.')), h('li', h('b', 'Learn a little each day'), h('p.soft', 'Five questions keep the day. The app brings each one back just before you would forget it.'))), btn('I have a backup', () => location.hash = 'settings/backup/more', 'plain quiet'));
 }
 
 export const SIZE = { light: ['Light', 'about 15 min', { new: 8, cap: 30, test: 5 }], normal: ['Normal', 'about 30 min', { new: 15, cap: 60, test: 10 }], strong: ['Strong', 'about 60 min', { new: 25, cap: 120, test: 15 }] };

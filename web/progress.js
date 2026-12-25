@@ -1,6 +1,6 @@
 // How far the learning has come.
 import { api } from './phone.js';
-import { h, btn, act, count, dateOf, say, brief, LETTERS } from './ui.js';
+import { h, btn, count, dateOf } from './ui.js';
 
 const WORD = { KEPT: 'day kept', COMPLETE: 'goal reached', SPARE: 'spare day used', PAUSE: 'paused', MISSED: 'missed', TODAY: 'today' };
 let back = 0;
@@ -15,10 +15,9 @@ export async function progress(go) {
     h('h2', 'Your days'), calendar(p, () => go(true)), h('p', `Longest streak: ${count(p.best, 'day')}. `, milestone(p)),
     h('h2', 'This week'), h('p', p.week.answers ? `${count(p.week.answers, 'answer')} on ${count(p.week.days, 'day')}, ${pct(p.week.right, p.week.answers)}% right.` : 'No answers yet this week.', p.before.answers > 0 && ` The week before: ${p.before.answers}, ${pct(p.before.right, p.before.answers)}% right.`),
     h('h2', 'Subjects'), h('p.small.soft', 'Dark: you would likely know it now. Light: learned, but fading or still new.'),
-    h('div.bars', p.subjects.map(s => h('div.barrow', h('span', s.name), h('span.num', `${Math.round(s.known)} of ${s.all}`), h('div.track', { role: 'img', 'aria-label': `${Math.round(s.known)} known, ${s.met} learned, ${s.all} in the bank` }, h('i.met', { style: `width:${100 * s.met / s.all}%` }), h('i', { style: `width:${100 * s.known / s.all}%` })), s.asked >= 5 && h('span.small.soft.wide', `${pct(s.right, s.asked)}% right in the last 30 days`)))),
-    p.weak.length > 0 && [h('h2', 'Topics to work on'), h('div.lines', p.weak.map(w => h('div.row.plainline', h('span', w.topic, h('br'), h('span.small.soft', w.subject)), h('span.num', `${w.right} of ${w.asked} right`))))],
-    h('h2', 'Coming back in the next days'), ahead(p),
-    p.stubborn > 0 && h('div.lines', btn([h('span', 'Stubborn and resting questions'), h('span.soft.num', String(p.stubborn))], () => location.hash = 'stubborn', 'folder'))];
+    h('div.bars', p.subjects.map(s => h('div.barrow', { role: 'button', tabIndex: 0, onclick: () => location.hash = 'subject/' + s.code }, h('span', s.name), h('span.num', `${Math.round(s.known)} of ${s.all}`), h('div.track', { role: 'img', 'aria-label': `${Math.round(s.known)} known, ${s.met} learned, ${s.all} in the bank` }, h('i.met', { style: `width:${100 * s.met / s.all}%` }), h('i', { style: `width:${100 * s.known / s.all}%` })), s.asked >= 5 && h('span.small.soft.wide', `${pct(s.right, s.asked)}% right in the last 30 days`)))),
+    p.weak.length > 0 && [h('h2', 'Topics to work on'), h('div.lines', p.weak.map(w => btn([h('span.grow', w.topic, h('br'), h('span.small.soft', w.subject)), h('span.soft.num', `${w.right} of ${w.asked} right`)], () => location.hash = `topic/${w.code}/${encodeURIComponent(w.topic)}`, 'folder tall')))],
+    h('h2', 'Coming back in the next days'), ahead(p)];
 }
 
 const STEPS = [7, 30, 66, 100, 200, 365, 500, 730, 1000];
@@ -40,10 +39,4 @@ function calendar(p, redo) {
 function ahead(p) {
   const most = Math.max(1, ...p.ahead);
   return h('div.ahead', p.ahead.map((n, i) => h('div', { role: 'img', 'aria-label': `${i ? dateOf(p.day + i).toLocaleDateString('en', { weekday: 'long', timeZone: 'UTC' }) : 'Today'}: ${n}` }, h('span.num.small', String(n)), h('i', { style: `height:${Math.max(n ? 3 : 0, 70 * n / most)}px` }), h('span.small.soft', i ? dateOf(p.day + i).toLocaleDateString('en', { weekday: 'short', timeZone: 'UTC' }) : 'Today'))));
-}
-
-export async function stubborn(go) {
-  const list = await api('stubborn'), full = await api('cards', { ids: list.map(q => q.id) });
-  return [btn('‹ Back', () => history.back(), 'plain back'), h('h1', 'Stubborn questions'), h('p.soft', 'You missed these three times or more. A clearer wording or your own memory trick often helps more than another repetition.'),
-    full.length ? full.map(q => h('article.ask-card', h('p.ask', q.text), h('p', q.kind !== 'mcq' ? brief(q) || q.explanation : q.answer != null && `${LETTERS[q.answer]}) ${q.options[q.answer]}`), h('p.small.soft', `Missed ${count(q.card?.lapses ?? 0, 'time')}` + (q.card?.hold ? ', resting' : '')), h('div.actions', btn('Edit or add a trick', () => location.hash = 'q/' + q.id), btn(q.card?.hold ? 'Wake it up' : 'Rest it', act(async () => { await api('hold', { id: q.id, on: !q.card?.hold }); say(q.card?.hold ? 'It comes back into learning' : 'It rests now'); }, () => go(true)))))) : h('p', 'None right now.')];
 }

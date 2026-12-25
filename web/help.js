@@ -3,6 +3,7 @@ import { api } from './phone.js';
 import { h, btn, act, say, pageView, LETTERS, maker, list } from './ui.js';
 import { askButton } from './askai.js';
 import { editor } from './review.js';
+import { practise } from './practice.js';
 
 /** Keeps the fact of a question as a note. An AI writes it in the background, and it waits in Review. */
 const keepNote = q => { const b = btn('Save as note', act(async () => { const r = await api('noteFrom', { id: q.id }); if (r.had) return say('You saved this as a note before.'); await api('start'); b.remove(); say('Saved. The note will wait in Review.'); })); return b; };
@@ -17,7 +18,9 @@ export function helpRow(q, changed) {
   const named = (name, run) => { const b = btn(name, act(e => run(b, e))); b.dataset.name = name; return b; };
   const edit = act(async () => { if (await editor(q.id)) await changed?.(); });
 
-  const explain = named('Explain simply', b => wait(b, 'Asking…', async () => { q.more = await api('more', { id: q.id }); more(); b.remove(); }));
+  // A calculation needs its steps, and more of the same kind to practise.
+  const explain = named(q.sum ? 'Show the steps' : 'Explain simply', b => wait(b, 'Asking…', async () => { q.more = await api('more', { id: q.id }); more(); b.remove(); }));
+  const same = q.sum && named('Same type, new numbers', b => wait(b, 'Making new ones…', () => practise(q)));
   const more = () => out.prepend(h('p.morebox', q.more));
   const check = named('Check answer', b => wait(b, 'Checking…', async () => {
     const r = await api('verify', { id: q.id }), who = r.votes.map(v => maker(v.model)), one = r.votes.every(v => v.option === r.votes[0].option);
@@ -30,5 +33,5 @@ export function helpRow(q, changed) {
     if (!r.same) dispatchEvent(new CustomEvent('desk', { detail: r.left }));
   }));
   if (q.more) more();
-  return [out, h('div.help', { role: 'group', 'aria-label': 'Help with this question' }, askButton(q), !q.more && explain, check, keepNote(q), btn('Edit', edit))];
+  return [out, h('div.help', { role: 'group', 'aria-label': 'Help with this question' }, askButton(q), !q.more && explain, same, check, !q.sum && keepNote(q), btn('Edit', edit))];
 }

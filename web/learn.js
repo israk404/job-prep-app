@@ -1,21 +1,25 @@
 // A learning round: ten questions, one at a time, with the answer explained at once.
 import { api, device } from './phone.js';
-import { h, btn, act, say, count, day, inDays, KIND, LETTERS, PARTS, longOptions, cutting, pieces, sheetRow } from './ui.js';
+import { h, btn, act, say, count, day, inDays, KIND, LETTERS, PARTS, leaveTo, longOptions, cutting, pieces, sheetRow } from './ui.js';
 import { readyApp } from './askai.js';
 import { helpRow, cardHelp } from './help.js';
 
-const TITLE = { today: 'Today', more: 'Extra practice', mistakes: 'Your mistakes', note: 'Notes', word: 'Words', written: 'Written questions' };
+const TITLE = { today: 'Today', more: 'Extra practice', mistakes: 'Your mistakes', week: 'Last seven days', note: 'Notes', word: 'Words', written: 'Written questions' };
+/** Where a round was started, and where its cross leads back to. */
+export const homeOf = (kind = 'today', a, b) => kind === 'topic' ? `topic/${a}/${encodeURIComponent(b ?? '')}` : ['mistakes', 'week'].includes(kind) ? kind : ['note', 'word', 'written'].includes(kind) ? 'folder/kind/' + kind : ['today', 'more'].includes(kind) ? 'today' : 'subject/' + kind;
 
-export async function learn(go, kind = 'today', name) {
+/** #learn/today, #learn/bangla, or #learn/topic/bangla/সন্ধি */
+export async function learn(go, kind = 'today', a, b) {
   document.body.classList.add('focus');
-  const [items] = await Promise.all([api('session', { kind, size: 10 }), readyApp()]);
-  if (!items.length) return done(kind, null);
+  const home = homeOf(kind, a, b), leave = () => leaveTo(home);
+  const [items] = await Promise.all([api('session', { kind, size: 10, ...(kind === 'topic' ? { subject: a, topic: b ?? '' } : {}) }), readyApp()]);
+  if (!items.length) return done(kind, home);
   const box = h('div.round'), first = items.length;
   let row = items.map(q => ({ q, state: '' })), i = 0, right = 0;
   const marks = h('div.marks', { role: 'img', 'aria-label': 'Progress of this round' });
   const drawMarks = () => marks.replaceChildren(...row.slice(0, first).map((r, k) => h('i' + (r.state ? '.' + r.state : '') + (k === i ? '.now' : ''))));
   const step = async () => {
-    if (i >= row.length) { const t = await api('today'); box.replaceChildren(...[ending(kind, right, first, t)].flat(5).filter(Boolean)); scrollTo(0, 0); return; }
+    if (i >= row.length) { const t = await api('today'); box.replaceChildren(...[ending(kind, home, right, first, t)].flat(5).filter(Boolean)); scrollTo(0, 0); return; }
     drawMarks();
     const { q, again } = row[i];
     box.replaceChildren((q.kind === 'mcq' ? question : card)(q, {
@@ -28,7 +32,7 @@ export async function learn(go, kind = 'today', name) {
     }));
   };
   await step();
-  return [h('div.row.roundtop', btn('✕', () => location.hash = 'today', 'plain', { 'aria-label': 'Stop for now' }), marks, h('span.small.soft', name ?? TITLE[kind] ?? '')), box];
+  return [h('div.row.roundtop', btn('✕', leave, 'plain', { 'aria-label': 'Stop for now' }), marks, h('span.small.soft.where', kind === 'topic' ? b || 'Topic' : TITLE[kind] ?? items[0].subject ?? '')), box];
 }
 
 /** Notes, words and written questions: the person tries to remember, looks, and says how it went. */
@@ -100,7 +104,7 @@ function question(q, r) {
     const change = feel => act(async () => { if (saved && !r.again) { await api('undoAnswer', { answer: saved.answer }); saved = await r.answer(picked < 0 ? null : q.order[picked], feel, ms); } r.next(); });
     after.replaceChildren(...[lead, q.explanation && h('p', { style: 'white-space:pre-line' }, q.explanation),
       q.changes && h('p.small.soft', `This answer can change with time.${q.confirmed ? ` You confirmed it on ${day(q.confirmed)}.` : ''}`),
-      saved?.stubborn && h('p.note', 'You missed this one several times. Read a longer explanation, or rest it for now. ', btn('Rest this question', act(async () => { await api('hold', { id: q.id, on: true }); say('It rests. You find it under Progress.'); }), 'plain')),
+      saved?.stubborn && h('p.note', 'You missed this one several times. Read a longer explanation, or rest it for now. ', btn('Rest this question', act(async () => { await api('hold', { id: q.id, on: true }); say('It rests. You find it under Your mistakes.'); }), 'plain')),
       helpRow(q, edited),
       h('div.decide', ok && !r.again ? [btn('I guessed', change('guess')), btn('Too easy', change('easy')), btn('Next', () => r.next(), 'main')] : btn('Next', () => r.next(), 'main'))].flat(3).filter(Boolean));
   };
@@ -131,17 +135,17 @@ function question(q, r) {
   return card;
 }
 
-function ending(kind, right, total, t) {
+function ending(kind, home, right, total, t) {
   document.body.classList.remove('focus');
   const more = (t.fresh.target - t.fresh.done) + (t.old.target - t.old.done) > 0, test = t.test.needed && !t.test.done;
   const kept = t.work >= t.least;
   const lead = t.complete ? 'Today’s sheet is full' : right === total ? 'All right on the first try' : right >= total * .7 ? 'A good round' : 'Hard ones. They come back soon, and that is how they stick';
   return h('div.ending', t.complete && h('div.stamp', { 'aria-hidden': 'true' }, 'পূর্ণ'), h('h1', lead), h('p', `${right} of ${total} right on the first try. `, kept ? `Day ${t.streak} of your streak is safe.` : `${count(t.least - t.work, 'more answer')} to keep today.`),
     h('div.sheet', rowsOf(t)),
-    h('div.actions.stack', kind === 'today' && more ? btn('Ten more', () => again('today'), 'main') : test ? btn(`Take the daily test, ${t.test.size} questions`, () => location.hash = 'daily', 'main') : btn('Back to today', () => location.hash = 'today', 'main'),
-      kind === 'today' && more ? btn('Stop for now', () => location.hash = 'today') : kind !== 'today' ? btn('Ten more', () => again(kind)) : null));
+    h('div.actions.stack', home !== 'today' ? btn('Ten more', again, 'main') : kind === 'today' && more ? btn('Ten more', again, 'main') : test ? btn(`Take the daily test, ${t.test.size} questions`, () => location.hash = 'daily', 'main') : btn('Back to today', () => leaveTo('today'), 'main'),
+      home !== 'today' ? btn('Back', () => leaveTo(home)) : kind === 'today' && more ? btn('Stop for now', () => leaveTo('today')) : kind !== 'today' ? btn('Ten more', again) : null));
 }
-const again = kind => { const to = `#learn/${kind}`; if (location.hash === to) dispatchEvent(new Event('hashchange')); else location.hash = to; };
+const again = () => dispatchEvent(new Event('hashchange'));
 
 /** The day's plan as rows of an answer sheet. */
 export function rowsOf(t) {
@@ -149,7 +153,7 @@ export function rowsOf(t) {
   return [row('Review desk', { done: t.desk.done, target: t.desk.target }), row('Repeat', t.old), row('New', t.fresh), t.test.needed && row('Daily test', { done: t.test.done ? t.test.size : 0, target: t.test.size })];
 }
 
-function done(kind) {
+function done(kind, home) {
   document.body.classList.remove('focus');
-  return h('div.ending', h('h1', kind === 'mistakes' ? 'No mistakes left to practise today' : 'Nothing left here for today'), h('p', kind === 'today' ? 'Your learning for today is done. You can still practise beyond it.' : 'Come back tomorrow, or approve more questions in Review.'), h('div.actions', btn('Back to today', () => location.hash = 'today', 'main'), kind === 'today' && btn('Extra practice', () => location.hash = 'learn/more')));
+  return h('div.ending', h('h1', kind === 'mistakes' ? 'No mistakes left to practise today' : 'Nothing left here for today'), h('p', kind === 'today' ? 'Your learning for today is done. You can still practise beyond it.' : home !== 'today' ? 'You had everything here today. Tomorrow it can be asked again.' : 'Come back tomorrow, or approve more questions in Review.'), h('div.actions', home !== 'today' && btn('Back', () => leaveTo(home), 'main'), btn('Back to today', () => leaveTo('today'), home === 'today' ? 'main' : ''), kind === 'today' && btn('Extra practice', () => location.hash = 'learn/more')));
 }

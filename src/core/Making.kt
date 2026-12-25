@@ -53,9 +53,28 @@ If the source shows such questions, copy each of them exactly as printed, "new" 
 "notes": short notes for learning by heart.
 One note for each topic of the source. "h" is a heading of 2 to 6 words. "l" holds 1 to 6 lines, each with one fact, short and simple, at most 20 words, in the language of the source.
 Use only what the source says. Add no fact, date, name or example, even if you know more. If the source is one short clear line, keep its words as they are. If it is a question with its answer, turn it into a statement.
-In each line put the one or two words, names, years or numbers an exam would ask for in double square brackets, like this: মুজিবনগর সরকার শপথ নেয় [[১৭ এপ্রিল ১৯৭১]]। Hide little: the rest of the line must still show what is asked.
+"""
+    private const val HIDE = """In each line put the one or two words, names, years or numbers an exam would ask for in double square brackets, like this: মুজিবনগর সরকার শপথ নেয় [[১৭ এপ্রিল ১৯৭১]]। Hide little: the rest of the line must still show what is asked.
 "doubt" names in a few words a fact of the source that you believe is wrong, otherwise it is null. Keep the source's fact in the note even then.
 """
+    /** The questions of one topic become a page to learn from. */
+    private fun facts(topic: String) = """
+"notes": one page to learn from.
+The source is a list of exam questions about “$topic”, each with its right answer. Put their facts together as a good teacher would: one note for each group of facts that belong together, facts that are easily confused side by side, and what is said twice only once. Leave out no fact.
+"h" is a heading of 2 to 6 words. "l" holds up to 8 lines, each with one fact as a statement, short and simple, at most 20 words, in the language of the source.
+Use only what the source says. Add no fact, date, name or example, even if you know more.
+"""
+    /** In calculations it is not the single result that counts, but the way to it. */
+    private fun rules(topic: String) = """
+"notes": the rules of one topic, for learning by heart.
+The source is a list of exam questions about “$topic”, each with its right answer. Write down the rules, formulas and quick ways one needs to solve them, and nothing they do not need. One note for each kind of question.
+"h" names the kind of question in 2 to 6 words. "l" holds 2 to 6 lines: the rule or formula, when it is used, the quick way for an exam if there is one, and one very short example with easy numbers. At most 25 words a line, in the language of the source. Work out every example before you write it.
+In each line put the part to know by heart in double square brackets, like this: সরল সুদ = [[আসল × হার × সময় / ১০০]]
+"doubt" is null.
+"""
+    /** Notes that are made from the questions of one topic. */
+    class About(val topic: String, val rules: Boolean)
+
     private const val WORDS = """
 "words": words and phrases to learn.
 One entry for every word, phrase, idiom, proverb, বাগধারা, সমার্থক or বিপরীত শব্দ, পারিভাষিক শব্দ and এক কথায় প্রকাশ in the source, in its order, leaving out none. If the source is ordinary text, take only the words worth learning for an exam, at most 15.
@@ -67,12 +86,13 @@ One entry for every word, phrase, idiom, proverb, বাগধারা, সম�
     )
 
     /** [mode] is image, text (PDF pages with their own text) or typed. [invent]: new questions may be made where the source shows none; not for the pages of an exam. */
-    fun prompt(mode: String, pages: List<String>, next: String?, makes: Set<String>, l: Limits, invent: Boolean): String = buildString {
+    fun prompt(mode: String, pages: List<String>, next: String?, makes: Set<String>, l: Limits, invent: Boolean, about: About? = null): String = buildString {
         append("The reader prepares for job exams in Bangladesh, such as BCS, bank, primary school and other government jobs. Make study material out of the source, only of the ").append(if (makes.size == 1) "kind" else "kinds").append(" described here.\n")
         append(when (mode) { "image" -> IMAGES; "text" -> PDF; else -> TEXT })
         if (Kind.MCQ in makes) { append(QUESTIONS); if (invent) append(NEW_QUESTIONS) }
         if (Kind.WRITTEN in makes) { append(WRITTEN); if (invent) append(NEW_WRITTEN) }
-        if (Kind.NOTE in makes) append(NOTES); if (Kind.WORD in makes) append(WORDS)
+        if (Kind.NOTE in makes) append(if (about == null) NOTES + HIDE else if (about.rules) rules(about.topic) else facts(about.topic) + HIDE)
+        if (Kind.WORD in makes) append(WORDS)
         append("Write fractions as 2/3 and powers as x². Keep Bangla digits as Bangla digits. Never name a book, publisher, coaching centre or website.\n")
         l.exam?.let { append("Of printed questions take only those of this exam: “").append(Reading.name(it)).append("”.\n") }
         l.range?.let { append("Of printed questions take only the numbers ").append(it).append(".\n") }

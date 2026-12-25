@@ -214,4 +214,36 @@ class LogicTest {
         repeat(1200) { d.add("work ends: Finished, no trouble, $it new") }
         assertTrue("${f.length()}", f.length() in 15_000..41_000); assertTrue(d.last(1).endsWith("1199 new")); assertTrue(d.last(10_000).lines().first().startsWith("26 Dec")); f.delete()
     }
+
+    @Test fun theAppCalculatesWhatAnAiHasWorkedOut() {
+        fun v(s: String, x: Double?) = Calc.value(s).let { if (x == null) assertNull(s, it) else assertEquals(s, x, it!!, 1e-9) }
+        v("1200*5*3/100", 180.0); v("(12 + 8) ÷ 4 − 1", 4.0); v("2^3^2", 512.0); v("-2^2", -4.0); v("sqrt(81)+√16", 13.0); v("১,২০০ × ৫", 6000.0); v("5!/(3!*2!)", 10.0); v("20% * 50", 10.0); v("3²", 9.0); v("10/4/5", 0.5)
+        v("1/0", null); v("x+2", null); v("", null); v("2 3", 23.0); v("(2+3", null); v("7 apples", null)
+        fun n(s: String, x: Double?) = Calc.number(s).let { if (x == null) assertNull(s, it) else assertEquals(s, x, it!!.first, 1e-9) }
+        n("১৮০ টাকা", 180.0); n("১২,৫০০", 12500.0); n("২ ১/২ দিন", 2.5); n("3/4", 0.75); n("-৫", -5.0); n("৩৩.৩৩%", 33.33); n("৫০ বর্গমিটার", 50.0)
+        n("৩:৪", null); n("x² + 2", null); n("৫ ও ৬", null); n("কোনোটিই নয়", null); n("2x", null); n("√3", null)
+        val o = listOf("১৬০ টাকা", "১৮০ টাকা", "২০০ টাকা", "কোনোটিই নয়")
+        assertEquals(true, Calc.proves("1200*5*3/100", o, 1)); assertEquals(false, Calc.proves("1200*5*3/100", o, 0)); assertNull(Calc.proves(null, o, 1)); assertNull("this option is no number", Calc.proves("180", o, 3)); assertNull(Calc.proves("অজানা", o, 1))
+        assertEquals("a rounded option", true, Calc.proves("100/3", listOf("৩৩.৩৩", "৩৩.৫০"), 0)); assertEquals("a whole number must be exact", false, Calc.proves("100/3", listOf("৩৩", "৩৪"), 0)); assertEquals(true, Calc.proves("1/5", listOf("২০%", "২৫%"), 0))
+        assertEquals("two options with the same value", false, Calc.proves("1/2", listOf("১/২", "২/৪", "৩/৪"), 0))
+    }
+
+    @Test fun similarQuestionsAreReadCarefully() {
+        val all = Similar.parse("""Here: {"items":[{"q":"১৫০০ টাকার ৪% সুদ কত?","o":["ক) ৫০","খ) ৬০","গ) ৭০","ঘ) ৮০"],"a":"খ","steps":["১৫০০ × ৪ / ১০০","= ৬০"],"sum":"1500*4/100"},
+            {"q":"দুটি একই","o":["৫","৫","৬","৭"],"a":"ক"},{"q":"উত্তর নেই","o":["১","২"],"a":null},{"q":"উত্তর বাইরে","o":["১","২"],"a":"ঘ"},{"q":"","o":["১","২"],"a":"ক"},{"q":"এক লাইনে ধাপ","o":["১","২"],"a":"B","steps":"এভাবে","sum":""}]}""")
+        assertEquals(listOf("১৫০০ টাকার ৪% সুদ কত?", "এক লাইনে ধাপ"), all.map { it.text }); assertEquals(listOf("৫০", "৬০", "৭০", "৮০"), all[0].options); assertEquals(1, all[0].answer); assertEquals("১৫০০ × ৪ / ১০০\n= ৬০", all[0].steps); assertEquals(1, all[1].answer); assertNull(all[1].sum)
+        assertEquals(0, Similar.parse("sorry").size)
+    }
+
+    @Test fun calculationsAreExplainedStepByStep() {
+        val q = ToSolve(1, "১৫ ও ২৭ এর যোগফল কত?", listOf("৪০", "৪২"))
+        assertTrue("One step on each line" in Answers.morePrompt(q, 1, null, steps = true)); assertFalse("One step" in Answers.morePrompt(q, 1, null)); assertTrue(Answers.morePrompt(q, 1, "যোগ").endsWith("Known explanation: যোগ\n"))
+    }
+
+    @Test fun aTopicBecomesFactsOrRules() {
+        fun p(about: Making.About?) = Making.prompt("typed", listOf("প্রশ্ন: ক"), null, setOf(Kind.NOTE), Limits(), true, about)
+        p(null).let { assertTrue("One note for each topic of the source." in it); assertTrue("[[১৭ এপ্রিল ১৯৭১]]" in it) }
+        p(Making.About("মুক্তিযুদ্ধ", false)).let { assertTrue("exam questions about “মুক্তিযুদ্ধ”" in it); assertTrue("Add no fact" in it); assertTrue("[[১৭ এপ্রিল ১৯৭১]]" in it); assertFalse("One note for each topic of the source." in it) }
+        p(Making.About("সুদকষা", true)).let { assertTrue("rules, formulas and quick ways" in it); assertFalse("Add no fact" in it) }
+    }
 }

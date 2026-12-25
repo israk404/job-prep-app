@@ -85,12 +85,12 @@ class Tests(private val store: Store, private val study: Study, private val rand
 
     fun mark(id: Long, position: Int, chosen: Int?, flag: Boolean) = db.run("UPDATE test_item SET chosen = ?, flag = ? WHERE test_id = ? AND position = ? AND EXISTS (SELECT 1 FROM test WHERE id = ? AND finished IS NULL)", chosen, if (flag) 1 else 0, id, position, id)
 
-    /** Closes the test. Mistakes go back into learning by themselves. */
+    /** Closes the test. Mistakes go back into learning by themselves, and so do right answers the person was not sure of. */
     fun finish(id: Long) {
         if (db.count("SELECT COUNT(*) FROM test WHERE id = $id AND finished IS NULL") == 0) return
         val daily = db.one("SELECT kind FROM test WHERE id = $id") { it.text(0) } == "daily"
         db.together {
-            for (i in items(id)) if (i.chosen != null) study.answer(i.shown.question.id, i.chosen, null, 0, if (daily) "test" else "model")
+            for (i in items(id)) if (i.chosen != null) study.answer(i.shown.question.id, i.chosen, if (i.flag) "guess" else null, 0, if (daily) "test" else "model")
             db.run("UPDATE test SET finished = ? WHERE id = ?", store.now().toEpochMilli(), id)
         }
         study.markDay()
@@ -100,12 +100,17 @@ class Tests(private val store: Store, private val study: Study, private val rand
 
     fun openOne(kind: String): Long? = db.one("SELECT id FROM test WHERE kind = ? AND finished IS NULL ORDER BY id DESC LIMIT 1", kind) { it.long(0) }
 
-    class Score(val right: Int, val wrong: Int, val skipped: Int, val marks: Double, val bySubject: List<Triple<String, Int, Int>>)
+    /** [luck]: how many of the answers the person was not sure of were right and wrong. */
+    class Score(val right: Int, val wrong: Int, val skipped: Int, val marks: Double, val bySubject: List<Triple<String, Int, Int>>, val luck: Pair<Int, Int>)
+
+    /** The same over all finished tests. */
+    fun luck(): Pair<Int, Int> = db.one("SELECT COALESCE(SUM(i.chosen = q.answer), 0), COALESCE(SUM(i.chosen <> q.answer), 0) FROM test_item i JOIN test t ON t.id = i.test_id JOIN question q ON q.id = i.question_id WHERE i.flag = 1 AND i.chosen IS NOT NULL AND q.answer IS NOT NULL AND t.finished IS NOT NULL") { it.int(0) to it.int(1) } ?: (0 to 0)
 
     fun score(id: Long): Score {
         val negative = db.one("SELECT negative FROM test WHERE id = $id") { it.real(0) } ?: 0.0
         val all = items(id)
-        val right = all.count { it.chosen != null && it.chosen == it.shown.question.answer }; val skipped = all.count { it.chosen == null }; val wrong = all.size - right - skipped
-        return Score(right, wrong, skipped, right - wrong * negative, all.groupBy { it.shown.question.subject ?: "other" }.map { (s, l) -> Triple(s, l.count { it.chosen != null && it.chosen == it.shown.question.answer }, l.size) }.sortedByDescending { it.third })
+        fun ok(i: Item) = i.chosen != null && i.chosen == i.shown.question.answer
+        val right = all.count(::ok); val skipped = all.count { it.chosen == null }; val wrong = all.size - right - skipped
+        return Score(right, wrong, skipped, right - wrong * negative, all.groupBy { it.shown.question.subject ?: "other" }.map { (s, l) -> Triple(s, l.count(::ok), l.size) }.sortedByDescending { it.third }, all.filter { it.flag && it.chosen != null }.let { l -> l.count(::ok).let { it to l.size - it } })
     }
 }

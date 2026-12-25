@@ -114,6 +114,16 @@ object Answers {
 
     fun parseFiles(reply: String): Map<Int, Filed> = (Reading.jsonIn(reply)?.get("files") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { r -> r["id"].int()?.let { it to filed(r) } }.toMap()
 
+    /** Asks only for the topic of questions whose subject is settled. */
+    fun topicPrompt(subject: Subject, items: List<ToSolve>): String = buildString {
+        append("These questions from Bangladeshi job exams belong to the subject ").append(subject.name).append(". File each one under the topic it tests. Do not solve them.\n\"t\" is the number of the topic from this list. Use 0 only when none fits.\n")
+        subject.topics.forEachIndexed { i, t -> append(i + 1).append(' ').append(t).append('\n') }
+        append("Return only JSON: {\"files\":[{\"id\":1,\"t\":2}]}\n\n")
+        for (q in items) append(q.id).append(". ").append(q.question.take(300)).append(" [").append(q.options.joinToString(" / ").take(160)).append("]\n")
+    }
+
+    fun parseTopics(subject: Subject, reply: String): Map<Int, String> = (Reading.jsonIn(reply)?.get("files") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { r -> r["id"].int()?.let { id -> subject.topics.getOrNull((r["t"].int() ?: 0) - 1)?.let { id to it } } }.toMap()
+
     fun explanationPrompt(items: List<Triple<ToSolve, Int, String>>): String = buildString {
         append("Each item has a question, its correct answer and a printed explanation. Check the explanation.\n")
         append("\"ok\" is false if it names a different answer, contains a wrong fact or a wrong calculation. Then say what is wrong in \"problem\" and give a corrected explanation of at most 50 words in \"better\", in the same language. Otherwise both are null.\n")
@@ -133,11 +143,18 @@ object Answers {
             id to ExplanationCheck(r["ok"].yes(), r["problem"].text()?.ifBlank { null }, r["better"].text()?.ifBlank { null })
         }.toMap()
 
-    /** A longer, simpler explanation for someone who did not understand the short one. */
-    fun morePrompt(q: ToSolve, answer: Int, known: String?): String = buildString {
-        append("A student preparing for Bangladesh government job exams got this question wrong or does not understand it. Explain it simply, in the language of the question.\n")
-        append("Give: why the answer is right, why the most tempting wrong option is wrong, and one short trick to remember it. For a calculation, show the steps. At most 110 words. Plain text, no headings, no markdown.\n")
-        append("If you are not sure of a fact, leave it out.\n\n")
+    /** A longer, simpler explanation for someone who did not understand the short one. [steps]: for calculations and puzzles, one step after the other. */
+    fun morePrompt(q: ToSolve, answer: Int, known: String?, steps: Boolean = false): String = buildString {
+        if (steps) {
+            append("A student preparing for Bangladesh government job exams wants to see how this is solved. Show it step by step, in the language of the question.\n")
+            append("One step on each line, beginning with its number. Each step says in a few simple words what is done and why, and then shows the calculation with its result. Leave out no step a beginner needs. ")
+            append("Then an empty line and one last line that begins with \"সহজ উপায়:\" (in an English question \"Quick way:\") with the fastest way in the exam hall. Leave this line out if there is no faster way. At most 140 words. Plain text, no headings, no markdown. Write fractions as 2/3 and powers as x².\n")
+            append("Calculate carefully. If you do not reach the right answer below, say so in one sentence instead.\n\n")
+        } else {
+            append("A student preparing for Bangladesh government job exams got this question wrong or does not understand it. Explain it simply, in the language of the question.\n")
+            append("Give: why the answer is right, why the most tempting wrong option is wrong, and one short trick to remember it. At most 110 words. Plain text, no headings, no markdown.\n")
+            append("If you are not sure of a fact, leave it out.\n\n")
+        }
         append(q.question).append('\n')
         q.options.forEachIndexed { i, o -> append(Reading.LETTERS[i]).append(") ").append(o).append('\n') }
         append("Right answer: ").append(Reading.LETTERS[answer]).append(") ").append(q.options[answer]).append('\n')

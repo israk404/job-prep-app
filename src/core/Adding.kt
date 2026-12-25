@@ -15,6 +15,10 @@ class Adding(private val store: Store, private val ai: Ai, private val prep: Pre
         /** Letters of a text that go to the AI at once. */
         const val PART = 5000
         const val MOST = 80_000
+        /** Letters of questions that become notes together, and how many questions are taken at once. */
+        const val FACTS = 4200
+        const val AT_ONCE = 60
+        const val FEW = 3
     }
 
     private fun needKey() { if (ai.model(Role.READ) == null) throw AiTrouble(Trouble.NO_KEY, "Add an AI key in Settings first.") }
@@ -71,13 +75,58 @@ class Adding(private val store: Store, private val ai: Ai, private val prep: Pre
         return out.map { it.toString() }
     }
 
+    // ---- notes from questions ----
+
+    private fun written(q: Question): String {
+        val bangla = q.text.any { it in '\u0980'..'\u09FF' }
+        fun line(bn: String, en: String, s: String?) = s?.trim()?.ifEmpty { null }?.let { (if (bangla) bn else en) + ": " + it }
+        return listOfNotNull(line("প্রশ্ন", "Question", q.text), line("উত্তর", "Answer", q.answer?.let(q.options::getOrNull)), line("ব্যাখ্যা", "Explanation", q.explanation)).joinToString("\n")
+    }
+
+    /** Questions whose facts become notes or word cards. The page remembers which ones they were and where the notes belong, so nothing is taken twice. */
+    private fun facts(questions: List<Question>, subject: String?, topic: String?, name: String, kind: String = Kind.NOTE): JsonElement {
+        needKey()
+        val parts = mutableListOf<Pair<MutableList<Long>, StringBuilder>>()
+        for (q in questions) {
+            val t = written(q)
+            if (parts.isEmpty() || parts.last().second.length + t.length > FACTS) parts += mutableListOf<Long>() to StringBuilder()
+            parts.last().let { (ids, text) -> ids += q.id; if (text.isNotEmpty()) text.append("\n\n"); text.append(t) }
+        }
+        return db.together {
+            val b = batch(buildJsonObject { putJsonArray("makes") { add(kind) }; put("way", Batch.NONE) })
+            val file = db.insert("INSERT INTO file(sha, name, kind, pages, created) VALUES(?,?,'text',?,?)", mark("facts\n" + questions.joinToString(",") { "${it.id}" }), name.take(60), parts.size, time)
+            parts.forEachIndexed { i, (ids, text) ->
+                val about = buildJsonObject { putJsonArray("from") { ids.forEach { add(it) } }; put("subject", subject); put("topic", topic) }
+                db.run("INSERT INTO page(batch_id, file_id, no, part, mode, text, whole, images, state, created, heading) VALUES(?,?,?,0,'typed',?,1,0,'queue',?,?)", b, file, i + 1, text.toString(), time, about.toString())
+            }
+            buildJsonObject { put("batch", b); put("pages", parts.size); put("questions", questions.size) }
+        }
+    }
+
+    /** Questions that are in a note already, or whose note is being made. A note the person rejected does not count. */
+    private fun used(): Set<Long> = db.query("SELECT p.heading FROM page p WHERE p.mode = 'typed' AND p.heading IS NOT NULL AND (p.state IN ('queue', 'fail') OR EXISTS (SELECT 1 FROM seen s JOIN question q ON q.id = s.question_id WHERE s.page_id = p.id AND q.review <> 2))") { it.text(0)!! }
+        .flatMap { ((Reading.jsonIn(it)?.get("from") as? JsonArray).orEmpty()).mapNotNull { n -> n.text()?.toLongOrNull() } }.toSet()
+
+    /** Approved questions of a topic whose facts stand in no note yet, often-asked ones first. */
+    fun loose(subject: String, topic: String): List<Long> {
+        val all = db.query("SELECT q.id FROM question q WHERE ${Study.USABLE} AND q.picture = 0 AND q.subject = ? AND q.topic = ? ORDER BY (SELECT COUNT(DISTINCT s.exam_id) FROM seen s WHERE s.question_id = q.id) DESC, q.id", subject, topic) { it.long(0) }
+        return if (all.isEmpty()) all else used().let { u -> all.filter { it !in u } }
+    }
+
     /** "Save as note" under an answered question. */
     fun fromQuestion(id: Long): JsonElement {
         val q = store.question(id) ?: throw Refused("This question no longer exists.")
-        val bangla = q.text.any { it in '\u0980'..'\u09FF' }
-        fun line(bn: String, en: String, s: String?) = s?.trim()?.ifEmpty { null }?.let { (if (bangla) bn else en) + ": " + it }
-        val text = listOfNotNull(line("প্রশ্ন", "Question", q.text), line("উত্তর", "Answer", q.answer?.let(q.options::getOrNull)), line("ব্যাখ্যা", "Explanation", q.explanation)).joinToString("\n")
-        return text(buildJsonObject { put("text", text); putJsonArray("makes") { add(Kind.NOTE) }; put("way", Batch.NONE) })
+        // Until 0.4 the note was only known by the text it was made from.
+        val before = mark(Kind.NOTE + "\n" + written(q))
+        if (id in used() || db.count("SELECT COUNT(*) FROM file f WHERE f.sha = ? AND EXISTS (SELECT 1 FROM page p JOIN question n ON n.page_id = p.id WHERE p.file_id = f.id AND n.review <> 2)", before) > 0) return buildJsonObject { put("had", true) }
+        return facts(listOf(q), q.subject, q.topic, q.text)
+    }
+
+    /** "Make notes" on the page of a topic. */
+    fun fromTopic(subject: String, topic: String): JsonElement {
+        val list = loose(subject, topic).take(AT_ONCE).mapNotNull(store::question)
+        if (list.size < FEW) throw Refused("Every fact of this topic is in a note already.")
+        return facts(list, subject, topic, topic, if (topic in Subjects.WORDS) Kind.WORD else Kind.NOTE)
     }
 
     // ---- what was left out ----

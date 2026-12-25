@@ -32,14 +32,14 @@ async function run(wait) {
   }
   const send = i => api('testMark', { id: t.id, position: i.position, chosen: i.chosen == null ? null : i.order[i.chosen], flag: i.flag }).catch(e => say(e.message));
   const cards = items.map((i, n) => {
-    const list = h('div.choices' + (longOptions(i.options) ? '.long' : '')), flag = btn('Mark', () => { i.flag = !i.flag; flag.setAttribute('aria-pressed', i.flag); send(i); }, 'plain.mark', { 'aria-pressed': String(i.flag) });
+    const list = h('div.choices' + (longOptions(i.options) ? '.long' : '')), flag = btn('Not sure', () => { i.flag = !i.flag; flag.setAttribute('aria-pressed', i.flag); send(i); }, 'plain.mark', { 'aria-pressed': String(i.flag) });
     const draw = () => list.replaceChildren(...i.options.map((o, k) => btn([h('span.dot', LETTERS[k] ?? '?'), h('span', o)], () => { i.chosen = i.chosen === k ? null : k; draw(); count2(); send(i); }, 'choice' + (i.chosen === k ? '.picked' : ''), { 'aria-pressed': String(i.chosen === k) })));
     draw();
     return h('article.ask-card', { id: 'n' + n }, h('div.row', h('b.num', `${n + 1}.`), flag), h('p.ask', i.text), i.page && cutting(i), list);
   });
   count2();
   const map = () => {
-    const d = h('dialog', { onclose: () => d.remove() }, h('h3', 'All questions'), h('div.map', items.map((i, n) => btn(String(n + 1), () => { d.close(); document.getElementById('n' + n).scrollIntoView({ block: 'start' }); }, (i.chosen != null ? 'on' : '') + (i.flag ? '.flag' : '')))), h('p.small.soft', 'Filled: answered. Ringed: marked by you.'), h('div.actions', btn('Close', () => d.close())));
+    const d = h('dialog', { onclose: () => d.remove() }, h('h3', 'All questions'), h('div.map', items.map((i, n) => btn(String(n + 1), () => { d.close(); document.getElementById('n' + n).scrollIntoView({ block: 'start' }); }, (i.chosen != null ? 'on' : '') + (i.flag ? '.flag' : '')))), h('p.small.soft', 'Filled: answered. Ringed: you are not sure.'), h('div.actions', btn('Close', () => d.close())));
     document.body.append(d); d.showModal();
   };
   box.append(...cards);
@@ -53,13 +53,25 @@ function result(t) {
   const s = t.score, total = s.right + s.wrong + s.skipped, miss = t.items.filter(i => i.chosen !== i.right);
   return [h('h1', t.kind === 'daily' ? 'Daily test' : t.title), h('p.big.num', `${s.right} of ${total}`), h('p', [s.wrong && `${s.wrong} wrong`, s.skipped && `${s.skipped} not answered`, t.negative > 0 && `${+s.marks.toFixed(2)} ${s.marks === 1 ? 'mark' : 'marks'} with ${t.negative} taken off for each wrong answer`].filter(Boolean).join(', ') || 'Everything right.'),
     s.subjects.length > 1 && [h('h2', 'By subject'), h('div.bars', s.subjects.map(x => h('div.barrow', h('span', x.name), h('span.num', `${x.right}/${x.total}`), h('div.track', { role: 'img', 'aria-label': `${x.right} of ${x.total} right` }, h('i', { style: `width:${100 * x.right / x.total}%` })))))],
-    miss.length > 0 && [h('h2', 'Look at these again'), h('p.soft', 'Wrong answers are already back in your daily learning.'), miss.map(i => h('article.ask-card', h('p.ask', i.text), h('div.choices' + (longOptions(i.options) ? '.long' : ''), i.options.map((o, k) => h('div.choice' + (k === i.right ? '.right' : k === i.chosen ? '.wrong' : '.rest'), h('span.dot', LETTERS[k]), h('span', o)))), i.chosen == null && h('p.small.soft', 'Not answered'), i.explanation && h('p', { style: 'white-space:pre-line' }, i.explanation), helpRow(i, () => dispatchEvent(new Event('hashchange')))))],
+    luck(t), miss.length > 0 && [h('h2', 'Look at these again'), h('p.soft', 'Wrong answers are already back in your daily learning.'), miss.map(i => h('article.ask-card', h('p.ask', i.text), h('div.choices' + (longOptions(i.options) ? '.long' : ''), i.options.map((o, k) => h('div.choice' + (k === i.right ? '.right' : k === i.chosen ? '.wrong' : '.rest'), h('span.dot', LETTERS[k]), h('span', o)))), i.chosen == null && h('p.small.soft', 'Not answered'), i.explanation && h('p', { style: 'white-space:pre-line' }, i.explanation), helpRow(i, () => dispatchEvent(new Event('hashchange')))))],
     h('div.actions', btn('Back to today', () => location.hash = 'today', 'main'), t.kind === 'model' && btn('All tests', () => location.hash = 'tests'))];
+}
+
+/** Whether the answers the person was not sure of won or lost marks. */
+function luck(t) {
+  const [right, wrong] = t.score.luck, [allRight, allWrong] = t.score.allLuck, n = right + wrong, off = t.negative, all = allRight + allWrong;
+  if (!n) return t.kind === 'model' && off > 0 && t.score.wrong > 0 && h('p.small.soft', 'Next time tap “Not sure” beside answers you only guess. Then you see here whether guessing wins or loses marks.');
+  const won = right - wrong * off, marks = x => `${+Math.abs(x).toFixed(2)} ${Math.abs(x) === 1 ? 'mark' : 'marks'}`;
+  return [h('h2', 'Where you were not sure'), h('p', `${count(n, 'answer')}: ${right} right, ${wrong} wrong. `, off > 0 && h('b', won > 0 ? `Guessing won ${marks(won)}.` : won < 0 ? `Guessing lost ${marks(won)}.` : 'Guessing won nothing and lost nothing.')),
+    off > 0 && h('p.small.soft', off >= .5 ? 'With 0.5 taken off, guess only when you can rule out two of the four options.' : 'With 0.25 taken off, a guess pays as soon as you can rule out one option.', all >= 20 && ` In all your tests ${Math.round(100 * allRight / all)}% of your unsure answers were right. Above ${Math.round(100 * off / (1 + off))}% guessing wins marks.`),
+    right > 0 && h('p.small.soft', 'Right answers you were not sure of come back soon in your learning.')];
 }
 
 // ---- making a model test ----
 
 const plan = { count: 50, time: '', negative: '0.5', from: 'all', pattern: 'mine', made: false, subjects: new Set() };
+/** Opens the page for a new test with one past paper chosen. */
+export const takePaper = id => { plan.from = String(id); location.hash = 'tests'; };
 export async function tests(go) {
   const c = await api('testChoices', { made: plan.made });
   if (!c.all && !c.made) return [h('h1', 'Model test'), h('div.empty', h('p', 'A test needs approved questions. Approve some in Review first.'), btn('Open Review', () => location.hash = 'review', 'main'))];

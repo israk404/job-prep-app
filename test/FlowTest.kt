@@ -678,4 +678,58 @@ class FlowTest {
         job.start({ calls += "never" }, { calls += "never" }); assertTrue("the screen sees at once that it runs", job.progress.running); gate.countDown(); job.join()
         assertEquals(listOf("begin", "end", "begin", "end"), calls); assertFalse(job.progress.running)
     }
+
+    @Test fun aTopicsQuestionsBecomeNotesOnce() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}"""); val db = a.store.db
+        fun q(n: Int, subject: String = "bangladesh", topic: String = "মুক্তিযুদ্ধ") = db.run("INSERT INTO question(id, kind, text, options, answer, status, explanation, source, subject, topic, checked, review, reviewed, created) VALUES(?, 'mcq', ?, ?, 0, 'VERIFIED', 'কারণ $n', 'printed', ?, ?, 1, 1, 1, 0)", n, "$n নম্বর সেক্টরের তথ্যটি কোথায় লেখা আছে সেই প্রশ্ন", listOf("উত্তর $n", "খ", "গ", "ঘ").packed(), subject, topic)
+        for (n in 1..12) q(n); for (n in 21..24) q(n, "math", "সুদকষা"); fun topic() = a.ask("topic", """{"subject":"bangladesh","topic":"মুক্তিযুদ্ধ"}""")
+        assertEquals("12", topic().at("loose").s()); assertEquals("12", topic().at("all").s()); assertEquals(0, topic().at("note").jsonArray.size)
+        val seen = mutableListOf<String>(); var no = 0
+        reply = { _, p -> seen += p; if (p.startsWith("Another AI")) """{"checks":[{"id":1,"ok":true,"s":"world","t":1,"v":false},{"id":2,"ok":true,"s":"world","t":1,"v":false}]}""" else if ("rules, formulas" in p) """{"notes":[{"h":"সরল সুদ","l":["সুদ = [[আসল × হার × সময় / ১০০]]"]}]}""" else """{"notes":[{"h":"সেক্টর ${++no}","l":["${many[no].q} [[$no]]"]}]}""" }
+        assertEquals("12", a.ask("topicNote", """{"subject":"bangladesh","topic":"মুক্তিযুদ্ধ"}""").at("questions").s()); assertEquals("they are taken as soon as it is asked for", "0", topic().at("loose").s()); a.run()
+        assertTrue(seen[0], "exam questions about “মুক্তিযুদ্ধ”" in seen[0] && "উত্তর: উত্তর 7" in seen[0] && "ব্যাখ্যা: কারণ 7" in seen[0]); assertTrue("the second AI sees the questions", "=== SOURCE 1 ===" in seen[1])
+        val card = a.ask("queue", """{"kind":"note"}""").at("ids").let { a.ask("cards", """{"ids":$it}""") }.jsonArray.single(); assertEquals("the topic stays, whatever an AI says", "মুক্তিযুদ্ধ", card.at("topic").s()); assertEquals("bangladesh", card.at("subject").s()); assertEquals("true", card.at("facts").s()); assertEquals("null", card.at("why").toString())
+        assertEquals("1", topic().at("waiting").s()); a.ask("approve", """{"id":${card.at("id").s()}}"""); topic().let { assertEquals("0", it.at("waiting").s()); assertEquals(1, it.at("note").jsonArray.size); assertEquals("13", it.at("all").s()) }
+        try { a.ask("topicNote", """{"subject":"bangladesh","topic":"মুক্তিযুদ্ধ"}"""); fail() } catch (e: Refused) { }
+        // New questions make a new note, without the old ones. One that is a note already is not taken again.
+        assertTrue("had" in a.ask("noteFrom", """{"id":3}""").jsonObject); for (n in 13..17) q(n); a.ask("noteFrom", """{"id":17}"""); assertEquals("4", topic().at("loose").s()); a.ask("topicNote", """{"subject":"bangladesh","topic":"মুক্তিযুদ্ধ"}"""); seen.clear(); a.run()
+        assertTrue(seen.none { "13 নম্বর" in it && "\n1 নম্বর" in it }); val two = a.ask("queue", """{"kind":"note"}""").at("ids").jsonArray; assertEquals(2, two.size)
+        // A rejected note gives its questions back.
+        a.ask("reject", """{"ids":$two}"""); assertEquals("5", topic().at("loose").s())
+        // For calculations it is the way that counts, and it is checked without the questions.
+        seen.clear(); a.ask("topicNote", """{"subject":"math","topic":"সুদকষা"}"""); a.run(); assertTrue("rules, formulas" in seen[0]); assertFalse("=== SOURCE" in seen[1]); assertEquals("1", a.ask("queue", """{"kind":"note"}""").at("counts", "ready").s())
+        val b = phone("b"); b.keeper.offer(a.keeper.fresh().second); b.ask("restore"); assertEquals("a backup remembers which questions were used", topic().toString(), b.ask("topic", """{"subject":"bangladesh","topic":"মুক্তিযুদ্ধ"}""").toString())
+    }
+
+    @Test fun sameTypeWithNewNumbers() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}"""); val db = a.store.db
+        fun q(n: Int, subject: String) = db.run("INSERT INTO question(id, kind, text, options, answer, status, subject, topic, checked, review, reviewed, created) VALUES(?, 'mcq', '১২০০ টাকার ৫% হারে ৩ বছরের সুদ কত?', ?, 1, 'VERIFIED', ?, 'সুদকষা', 1, 1, 1, 0)", n, listOf("১৬০", "১৮০", "২০০", "২২০").packed(), subject)
+        q(1, "math"); q(2, "world"); try { a.ask("similar", """{"id":2}"""); fail() } catch (e: Refused) { }
+        fun item(q: String, o: String, key: String, sum: String?) = """{"q":"$q","o":[$o],"a":"$key","steps":["ধাপ ১","ধাপ ২"],"sum":${sum?.let { "\"$it\"" }}}"""
+        val good = item("২০০০ টাকার ৪% হারে ২ বছরের সুদ কত?", "\"১৪০\",\"১৬০\",\"১৮০\",\"২০০\"", "খ", "2000*4*2/100"); val wrong = item("১০০০ টাকার ৩% হারে ২ বছরের সুদ কত?", "\"৫০\",\"৬০\",\"৭০\",\"৮০\"", "ক", "1000*3*2/100"); val doubted = item("কত দিনে কাজ শেষ হবে?", "\"৪\",\"৫\",\"৬\",\"৭\"", "ক", null)
+        var solver: (String) -> String? = { p -> solve(p, mapOf("২০০০ টাকার ৪% হারে ২ বছরের সুদ কত?" to "খ", "কত দিনে কাজ শেষ হবে?" to "গ")) }; var made = "{\"items\":[$good,$wrong,$doubted]}"
+        reply = { _, p -> if (p.startsWith("Answer these")) solver(p) else if ("exactly the same type" in p) { assertTrue(p, "Right answer: খ) ১৮০" in p); made } else "{}" }
+        val list = a.ask("similar", """{"id":1}""").jsonArray; assertEquals("the wrong sum and the doubted one are left out", listOf("২০০০ টাকার ৪% হারে ২ বছরের সুদ কত?"), list.map { it.at("text").s() }); assertEquals("1", list[0].at("right").s()); assertEquals("ধাপ ১\nধাপ ২", list[0].at("explanation").s())
+        assertFalse("the second AI is not told the answer", asked.any { it.second.startsWith("Answer these") && "১০০০" in it.second })
+        // Without a second opinion only what the app has calculated itself is shown.
+        solver = { null }; assertEquals(1, a.ask("similar", """{"id":1}""").jsonArray.size); made = "{\"items\":[$doubted]}"; try { a.ask("similar", """{"id":1}"""); fail() } catch (e: Refused) { assertTrue(e.message!!, "good question" in e.message!!) }
+        // Keeping one puts it into the bank at once, but only once.
+        val keep = """{"id":1,"text":"২০০০ টাকার ৪% হারে ২ বছরের সুদ কত?","options":["১৪০","১৬০","১৮০","২০০"],"right":1,"explanation":"ধাপ"}"""; val k = a.ask("keepSimilar", keep); assertEquals("false", k.at("had").s()); assertEquals(k.at("id").s(), a.ask("keepSimilar", keep).let { assertEquals("true", it.at("had").s()); it.at("id").s() })
+        a.ask("answer", """{"id":${k.at("id").s()},"chosen":1,"ms":5000}"""); a.ask("cards", """{"ids":[${k.at("id").s()}]}""").at("0").let { assertEquals("true", it.at("made").s()); assertEquals("সুদকষা", it.at("topic").s()); assertEquals("1", it.at("review").s()); assertEquals("1", it.at("card", "reps").s()); assertEquals("ai", it.at("source").s()) }
+        assertEquals("0", a.ask("waiting").s()); val b = phone("b"); b.keeper.offer(a.keeper.fresh().second); b.ask("restore"); assertEquals("3", b.ask("home").at("questions").s())
+    }
+
+    @Test fun questionsFindTheirTopicAndWordsBecomeCards() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}"""); val db = a.store.db
+        fun q(n: Int, topic: String?, review: Int = 1) = db.run("INSERT INTO question(id, kind, text, options, answer, status, subject, topic, checked, review, reviewed, created, changes, mine) VALUES(?, 'mcq', ?, ?, 0, 'VERIFIED', 'english', ?, 1, ?, 1, 0, 0, 1)", n, "Question number $n about a word", listOf("yes $n", "b", "c", "d").packed(), topic, review)
+        for (n in 1..5) q(n, null); q(6, null, 0); for (n in 11..14) q(n, "Vocabulary")
+        reply = { _, p -> if (p.startsWith("These questions from")) { assertTrue(p, "7 Vocabulary" in p && "Question number 5" in p && "Question number 6" !in p); """{"files":[{"id":1,"t":3},{"id":2,"t":7},{"id":3,"t":0},{"id":4,"t":99},{"id":5,"t":7}]}""" }
+            else if (p.startsWith("Another AI")) """{"checks":[{"id":1,"ok":true,"s":"bangla","t":1,"v":false}]}""" else { assertTrue(p, "\"words\": words and phrases" in p && "yes 11" in p && "\"notes\"" !in p); """{"words":[{"w":"Abandon","m":"পরিত্যাগ করা; to leave","s":["desert"],"a":["keep"],"e":"They abandon the ship."}]}""" } }
+        a.ask("topicSort", """{"subject":"english"}"""); a.job.join(); assertEquals(listOf("Preposition", "Vocabulary", null, null, "Vocabulary"), (1..5).map { a.store.question(it.toLong())!!.topic }); val before = asked.size; a.run(); assertEquals("asked for once", before, asked.size)
+        val t = a.ask("topic", """{"subject":"english","topic":"Vocabulary"}"""); assertEquals("word", t.at("makes").s()); assertEquals("6", t.at("loose").s()); a.ask("topicNote", """{"subject":"english","topic":"Vocabulary"}"""); assertEquals("1", a.ask("topic", """{"subject":"english","topic":"Vocabulary"}""").at("making").s()); a.run()
+        val w = a.ask("queue", """{"kind":"word"}""").at("ids").let { a.ask("cards", """{"ids":$it}""") }.jsonArray.single(); assertEquals("Vocabulary", w.at("topic").s()); assertEquals("english", w.at("subject").s()); a.ask("approve", """{"id":${w.at("id").s()}}""")
+        a.ask("topic", """{"subject":"english","topic":"Vocabulary"}""").let { assertEquals("0", it.at("loose").s()); assertEquals("0", it.at("making").s()); assertEquals("Abandon", it.at("word", "0", "text").s()); assertEquals("7", it.at("all").s()) }
+        // Another AI that explains the topic is told what the person got wrong.
+        a.ask("answer", """{"id":11,"chosen":2,"ms":1}"""); assertEquals("Question number 11 about a word → yes 11", a.ask("topic", """{"subject":"english","topic":"Vocabulary"}""").at("missed", "0").s())
+    }
 }

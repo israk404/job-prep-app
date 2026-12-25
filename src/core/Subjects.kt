@@ -5,6 +5,8 @@ class Subject(val code: String, val name: String, vararg val topics: String)
 /** The folders questions are filed into. */
 object Subjects {
     const val OTHER = "other"
+    /** Topics whose questions are about single words, so they become word cards and not notes. */
+    val WORDS = setOf("Vocabulary", "Idioms and Phrases", "বাগধারা ও প্রবাদ", "সমার্থক ও বিপরীত শব্দ", "এক কথায় প্রকাশ", "পারিভাষিক শব্দ ও অনুবাদ")
 
     val all = listOf(
         Subject("bangla", "বাংলা", "সাহিত্যিক ও সাহিত্যকর্ম", "প্রাচীন ও মধ্যযুগের সাহিত্য", "ধ্বনি ও বর্ণ", "সন্ধি", "সমাস", "কারক ও বিভক্তি", "শব্দ ও পদ", "প্রত্যয় ও উপসর্গ", "বানান ও বাক্য শুদ্ধি", "বাগধারা ও প্রবাদ", "সমার্থক ও বিপরীত শব্দ", "এক কথায় প্রকাশ", "পারিভাষিক শব্দ ও অনুবাদ"),

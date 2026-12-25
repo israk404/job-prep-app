@@ -2,7 +2,7 @@
 
 A personal Android app for preparing for Bangladesh government job exams. It turns photos, screenshots and PDFs of question papers into a checked question bank that stays on the phone.
 
-## What it does (0.4)
+## What it does (0.5)
 
 - **Add** photos, screenshots, PDFs or any text. The person says what it becomes (MCQ, written questions, notes, words), chooses the exam and year, may limit the question numbers, and can tell the AI what to skip. What was left out is listed and can be brought back.
 - **Work in the background.** After Start the app can be closed. The phone cuts and reads the pages itself, compares them with the bank, and leaves out what is already there before any AI is paid. The AI reads and checks side by side with it. The work survives a lost connection, a daily limit, a restart of the phone and the app being stopped, and a notice says when something waits.
@@ -10,6 +10,10 @@ A personal Android app for preparing for Bangladesh government job exams. It tur
 - **From any app.** Shared photos, PDFs and text, or text that was marked, can be sent to Job Prep. "Save as note" stands under every answered question.
 - **Review desk.** Nothing is learned or tested before the person has approved it. There are two groups: what needs a close look, with the reason, and what is ready to approve together. Each question is shown with its own piece of the page and with what the source and every AI say. Everything can be corrected in place.
 - **Learn.** Spaced repetition with FSRS-6, ten at a time, new and old mixed, questions and cards mixed. Under every answer: ask ChatGPT or another AI app, explain simply, check the answer again, edit. An answer the AIs do not confirm goes back to the review desk.
+- **Topics.** Every topic has a page with its notes to read, its questions and how much of it is known. "Next topic" names the one where most marks can be won. One tap turns the questions of a topic into short notes, for maths into rules and formulas, for vocabulary into word cards. Each question is used once.
+- **Maths.** "Show the steps" explains a calculation line by line. "Same type, new numbers" makes fresh questions; the app works out the result itself, and a second AI has to find the same answer.
+- **Lists to read.** The last seven days, and one list of mistakes that a question leaves when it is remembered for three weeks.
+- **Guessing.** In a test, answers can be marked as not sure. The result shows whether guessing won or lost marks.
 - **Subjects follow the person's own papers.** The balance of new questions and of model tests starts with a general mix and moves toward the papers that were added. A BCS, bank or primary balance can be chosen for a test.
 - **Answers that change with time**, such as office holders, are marked and come back for a look.
 - **Daily sheet**, streak with spare days, short comeback days, daily test and model tests.
@@ -18,7 +22,7 @@ A personal Android app for preparing for Bangladesh government job exams. It tur
 - **Backups** after every import and once a day, in the app and in Download/Job Prep. One button hands a backup to Google Drive's own save screen, without any API. Android may also keep the newest one in the person's Google account. Keys are never in a backup.
 - **AI models that stay up to date.** The app writes a prompt with its present list; Claude or another AI answers with a JSON; the app checks every model with its company, lets new readers copy a small Bangla test, and shows old and new before anything changes.
 
-Still to come: topic pages, help with maths, written exams, current affairs, listening.
+Still to come: written exams, current affairs, listening.
 
 ## Parts
 

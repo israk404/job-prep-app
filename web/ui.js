@@ -35,6 +35,12 @@ export function say(text, undo) {
 }
 export const hush = () => toast.classList.remove('on');
 
+/** Goes back to the screen a round was started from, without leaving the round behind in the history. */
+export function leaveTo(home) {
+  const n = window.navigation, before = n?.entries?.()[n.currentEntry.index - 1]?.url;
+  if (before && decodeURIComponent(new URL(before).hash.slice(1)) === decodeURIComponent(home)) history.back(); else location.replace('#' + home);
+}
+
 /** Runs something from a button: no double taps, and problems are shown. */
 export const act = (work, after) => async ev => { const b = ev?.currentTarget; if (b?.disabled) return; if (b) b.disabled = true; try { await work(ev); await after?.(); } catch (e) { say(e.message); } finally { if (b) b.disabled = false; } };
 
@@ -124,7 +130,7 @@ export function differences(text, other) {
 
 // ---- the work in the background, shown on several screens ----
 
-const NAME = { 'Reading pages': 'pages', 'Getting pages ready': 'pages', 'Reading pictures again': 'questions', 'Checking answers': 'questions', 'Checking notes and words': 'cards', 'Sorting by subject': 'questions' };
+const NAME = { 'Reading pages': 'pages', 'Getting pages ready': 'pages', 'Reading pictures again': 'questions', 'Checking answers': 'questions', 'Checking notes and words': 'cards', 'Sorting by subject': 'questions', 'Sorting by topic': 'questions' };
 /** What still waits, in one line. */
 const open = j => [j.phone + j.queued > 0 && `${count(j.phone + j.queued, 'page')} to read`, j.looks && `${count(j.looks, 'picture')} to read again`, j.unchecked && `${count(j.unchecked, 'answer')} to check`, j.unsorted && `${count(j.unsorted, 'question')} without a subject`].filter(Boolean).join(', ');
 const waits = j => j.phone || j.queued || j.unchecked || j.looks || j.unsorted;
