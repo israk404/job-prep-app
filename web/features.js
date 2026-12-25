@@ -13,7 +13,8 @@ const ALL = [
     ['Big PDFs in parts', 'Choose the pages and go on another day. Finished pages are remembered.', 'add'],
     ['Repeats are noticed', 'Pages you already have are not read, so they cost nothing.', 'add/left'],
     ['Bring back what was left out', 'Questions of another exam or other numbers.', 'add/left'],
-    ['From another app', 'Share a photo, a PDF or some text with Job Prep. Or mark text and choose Job Prep.']]],
+    ['From another app', 'Share a photo, a PDF or some text with Job Prep. Or mark text and choose Job Prep.'],
+    ['Current affairs', 'Copy a request, give it to ChatGPT, paste its answer. Every fact keeps a link to its source.', 'news']]],
   ['Review', [
     ['Look closely', 'With its picture. Correct the text, options, answer, explanation and subject.', 'review/look'],
     ['Ready to approve', 'All of them with one tap, where the AIs agree and nothing looks wrong.', 'review/ready'],
@@ -30,6 +31,16 @@ const ALL = [
     ['Your mistakes', 'All you missed in one list. Practise ten, or let one rest.', 'mistakes'],
     ['Last seven days', 'Read through it, with or without the answers.', 'week'],
     ['Extra practice', 'More than today’s goal.', 'learn/more']]],
+  ['Written exam', [
+    ['Model answers', 'Add a written paper. The AI writes the points of a full answer and a model text, and a second AI checks them.', 'written'],
+    ['Practise one', 'Write on paper while the clock runs, then tick the points you had.', 'written'],
+    ['A whole paper', 'A past paper or a mixed one, with time and marks.', 'paper'],
+    ['Let ChatGPT mark it', 'It gets the question and the points. You send it a photo of your handwriting.', 'written'],
+    ['Maths and translation', 'Every step of the solution, or a good translation with the hard words.', 'written']]],
+  ['Listening', [
+    ['Questions read aloud', 'The phone asks, waits and says the answer. Also with the screen off. Calculations and spelling are left out.', 'listen'],
+    ['Choose what you hear', 'The last seven days, your mistakes, one topic, notes or words.', 'listen'],
+    ['Speed and time to think', 'Three steps each.', 'listen']]],
   ['Topics', [
     ['A page for every topic', 'Its notes to read, its questions, and how much of it you know.', 'bank'],
     ['Next topic', 'In Today: where you can win the most marks now.', 'today'],

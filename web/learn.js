@@ -6,7 +6,7 @@ import { helpRow, cardHelp } from './help.js';
 
 const TITLE = { today: 'Today', more: 'Extra practice', mistakes: 'Your mistakes', week: 'Last seven days', note: 'Notes', word: 'Words', written: 'Written questions' };
 /** Where a round was started, and where its cross leads back to. */
-export const homeOf = (kind = 'today', a, b) => kind === 'topic' ? `topic/${a}/${encodeURIComponent(b ?? '')}` : ['mistakes', 'week'].includes(kind) ? kind : ['note', 'word', 'written'].includes(kind) ? 'folder/kind/' + kind : ['today', 'more'].includes(kind) ? 'today' : 'subject/' + kind;
+export const homeOf = (kind = 'today', a, b) => kind === 'topic' ? `topic/${a}/${encodeURIComponent(b ?? '')}` : ['mistakes', 'week', 'written'].includes(kind) ? kind : ['note', 'word'].includes(kind) ? 'folder/kind/' + kind : ['today', 'more'].includes(kind) ? 'today' : 'subject/' + kind;
 
 /** #learn/today, #learn/bangla, or #learn/topic/bangla/সন্ধি */
 export async function learn(go, kind = 'today', a, b) {

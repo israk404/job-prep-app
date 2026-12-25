@@ -12,10 +12,10 @@ sealed interface PrintedKey {
 
 data class ExamHeading(val name: String, val post: String? = null, val year: Int? = null)
 
-/** [made]: an AI wrote this question from a text. [points]: the key facts of a written answer. */
+/** [made]: an AI wrote this question from a text. Only for written questions: [points] are the key facts of the answer, [form] says how it is answered, [marks] is what the paper prints. */
 data class ReadQuestion(
     val number: Int?, val question: String, val options: List<String>, val key: PrintedKey,
-    val explanation: String?, val needsPicture: Boolean, val written: Boolean, val made: Boolean = false, val points: List<String> = emptyList()
+    val explanation: String?, val needsPicture: Boolean, val written: Boolean, val made: Boolean = false, val points: List<String> = emptyList(), val form: String? = null, val marks: Int? = null
 )
 
 /** A note: short lines under a heading. Words in [[double brackets]] are hidden while learning. [doubt]: what looks wrong in the source. */
@@ -61,9 +61,11 @@ Write fractions as 2/3 and powers as x². Keep Bangla digits as Bangla digits.
     /** Only one kind of question is wanted. */
     private fun kinds(makes: Set<String>) = when {
         Kind.WRITTEN !in makes -> "\nLeave out written-exam questions that have no options."
-        Kind.MCQ !in makes -> "\nList only written-exam questions, which have no options. Leave out multiple-choice questions."
-        else -> ""
+        Kind.MCQ !in makes -> "\nList only written-exam questions, which have no options. Leave out multiple-choice questions." + WRITTEN
+        else -> WRITTEN
     }
+    private const val WRITTEN = "\nFor a written-exam question also give \"form\": \"sum\" for a calculation, \"translate\" for a translation, \"long\" for an essay, paragraph, letter, application, report, summary or amplification, otherwise \"short\"; and \"m\", the marks printed for this one question as a number, or null. " +
+        "If parts such as (ক) and (খ) or (a) and (b) are answered one by one, each part is a question of its own, with the words they share written in front of it. Copy the whole passage or data that a question refers to, also for a translation or a summary."
 
     private fun limits(l: Limits) = if (l.none) "" else buildString {
         append("\nThe person who sent this wants only a part of it:")
@@ -75,16 +77,16 @@ Write fractions as 2/3 and powers as x². Keep Bangla digits as Bangla digits.
 
     fun name(e: ExamHeading) = listOfNotNull(e.name, e.post, e.year?.toString()).joinToString(", ")
 
-    private fun form(l: Limits) = "\nReturn only JSON:\n{\"exam\":{\"name\":\"\",\"post\":null,\"year\":2024},\"questions\":[{\"n\":12,\"q\":\"\",\"o\":[\"\",\"\",\"\",\"\"],\"key\":\"ক\",\"x\":null,\"pic\":false,\"written\":false}]" + (if (l.none) "" else ",\"left\":[{\"n\":\"\",\"why\":\"\"}]") + "}"
+    private fun form(l: Limits, makes: Set<String>) = "\nReturn only JSON:\n{\"exam\":{\"name\":\"\",\"post\":null,\"year\":2024},\"questions\":[{\"n\":12,\"q\":\"\",\"o\":[\"\",\"\",\"\",\"\"],\"key\":\"ক\",\"x\":null,\"pic\":false,\"written\":false" + (if (Kind.WRITTEN in makes) ",\"form\":null,\"m\":null" else "") + "}]" + (if (l.none) "" else ",\"left\":[{\"n\":\"\",\"why\":\"\"}]") + "}"
 
     /** For photos and scanned pages. */
-    fun imagePrompt(makes: Set<String> = Kind.QUESTIONS, l: Limits = Limits()): String = FROM_IMAGES + rules + kinds(makes) + limits(l) + form(l)
+    fun imagePrompt(makes: Set<String> = Kind.QUESTIONS, l: Limits = Limits()): String = FROM_IMAGES + rules + kinds(makes) + limits(l) + form(l, makes)
 
     /** For PDF pages whose own text can be trusted. */
-    fun textPrompt(pages: List<String>, next: String?, makes: Set<String> = Kind.QUESTIONS, l: Limits = Limits()): String = FROM_TEXT + rules + kinds(makes) + limits(l) + form(l) + source(pages, next)
+    fun textPrompt(pages: List<String>, next: String?, makes: Set<String> = Kind.QUESTIONS, l: Limits = Limits()): String = FROM_TEXT + rules + kinds(makes) + limits(l) + form(l, makes) + source(pages, next)
 
     /** For a text the person has pasted. */
-    fun typedPrompt(pages: List<String>, next: String?, makes: Set<String> = Kind.QUESTIONS, l: Limits = Limits()): String = FROM_TYPED + rules + kinds(makes) + limits(l) + form(l) + source(pages, next)
+    fun typedPrompt(pages: List<String>, next: String?, makes: Set<String> = Kind.QUESTIONS, l: Limits = Limits()): String = FROM_TYPED + rules + kinds(makes) + limits(l) + form(l, makes) + source(pages, next)
 
     /** True when a pasted text holds printed questions with options, so they only have to be copied. */
     fun hasOptions(text: String): Boolean = OPTIONS.all { it.containsMatchIn(text) }
@@ -129,10 +131,10 @@ Return only JSON: {"questions":[{"n":1,"q":"","o":["","","",""],"x":null}]}
             ReadQuestion(
                 number = q["n"].int(), question = q["q"].text().orEmpty().trim(), options = options,
                 key = key(q["key"].text()), explanation = q["x"].text()?.trim()?.ifEmpty { null },
-                needsPicture = q["pic"].yes(), written = q["written"].yes() && options.isEmpty(), made = q["new"].yes()
+                needsPicture = q["pic"].yes(), written = q["written"].yes() && options.isEmpty(), made = q["new"].yes(), form = formOf(q), marks = marksOf(q)
             )
         }
-        val written = list("written").mapNotNull { q -> q["q"].text()?.trim()?.ifEmpty { null }?.let { ReadQuestion(q["n"].int(), it, emptyList(), PrintedKey.Missing, q["x"].text()?.trim()?.ifEmpty { null }, false, true, q["new"].yes(), lines(q["p"])) } }
+        val written = list("written").mapNotNull { q -> q["q"].text()?.trim()?.ifEmpty { null }?.let { ReadQuestion(q["n"].int(), it, emptyList(), PrintedKey.Missing, q["x"].text()?.trim()?.ifEmpty { null }, false, true, q["new"].yes(), lines(q["p"]), formOf(q), marksOf(q)) } }
         val notes = list("notes").mapNotNull { n ->
             val all = lines(n["l"]).map(Notes::tidy)
             if (all.isEmpty()) null else ReadNote(n["h"].text()?.trim().orEmpty().ifEmpty { Notes.plain(all[0]).take(40) }, all, n["doubt"].text()?.trim()?.ifEmpty { null })
@@ -141,6 +143,9 @@ Return only JSON: {"questions":[{"n":1,"q":"","o":["","","",""],"x":null}]}
         val left = list("left").mapNotNull { x -> val n = x["n"].text()?.trim().orEmpty(); val why = x["why"].text()?.trim().orEmpty(); if (n.isEmpty() && why.isEmpty()) null else LeftOut(n.take(60), why.take(140)) }
         return ReadPage((root["exam"] as? JsonObject)?.let(::heading), questions + written, notes, words, left)
     }
+
+    private fun formOf(q: JsonObject) = q["form"].text()?.trim()?.lowercase()?.takeIf { it in Written.FORMS }
+    private fun marksOf(q: JsonObject) = q["m"].int()?.takeIf { it in 1..200 }
 
     /** A text, or a list that is joined to one. */
     private fun some(e: JsonElement?): String? = (if (e is JsonArray) e.mapNotNull { it.text() }.joinToString(", ") else e.text())?.trim()?.ifEmpty { null }?.takeIf { it != "null" && it != "-" }

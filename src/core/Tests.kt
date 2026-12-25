@@ -12,6 +12,8 @@ class Tests(private val store: Store, private val study: Study, private val rand
     private val db = store.db
 
     companion object {
+        const val PAPER = "written"
+
         /** Splits [count] by the weights, never giving a subject more than it has. */
         fun split(count: Int, weights: Map<String, Double>, have: Map<String, Int>): Map<String, Int> {
             val out = LinkedHashMap<String, Int>()
@@ -29,7 +31,7 @@ class Tests(private val store: Store, private val study: Study, private val rand
         db.run("DELETE FROM test_item WHERE test_id IN (SELECT id FROM test WHERE finished IS NULL AND kind = ?)", kind)
         db.run("DELETE FROM test WHERE finished IS NULL AND kind = ?", kind)
         val id = db.insert("INSERT INTO test(kind, title, created, day, minutes, negative) VALUES(?,?,?,?,?,?)", kind, title, store.now().toEpochMilli(), study.today(), minutes, negative)
-        questions.forEachIndexed { i, q -> db.run("INSERT INTO test_item(test_id, position, question_id, options) VALUES(?,?,?,?)", id, i, q.id, Shuffle.order(q.options, q.explanation, random).joinToString(",")) }
+        questions.forEachIndexed { i, q -> db.run("INSERT INTO test_item(test_id, position, question_id, options) VALUES(?,?,?,?)", id, i, q.id, if (q.kind == Kind.WRITTEN) "" else Shuffle.order(q.options, q.explanation, random).joinToString(",")) }
         id
     }
 
@@ -57,7 +59,7 @@ class Tests(private val store: Store, private val study: Study, private val rand
         val t = study.today()
         if (exam != null) {
             val list = store.questions("WHERE ${Study.USABLE} AND q.id IN (SELECT question_id FROM seen WHERE exam_id = $exam) ORDER BY (SELECT MIN(number) FROM seen s WHERE s.question_id = q.id AND s.exam_id = $exam)")
-            return open("model", store.exams().firstOrNull { it.id == exam }?.heading?.name?.ifEmpty { null } ?: "Past paper", a["minutes"].int(), a["negative"].text()?.toDoubleOrNull() ?: 0.0, list)
+            return open("model", nameOf(exam) ?: "Past paper", a["minutes"].int(), a["negative"].text()?.toDoubleOrNull() ?: 0.0, list)
         }
         class C(val id: Long, val subject: String, val rank: Double)
         val extra = (if (a["made"].yes()) "" else "AND q.made = 0 ") + when (from) { "unseen" -> "AND c.question_id IS NULL"; "weak" -> "AND (c.lapses > 0 OR c.stability < 3)"; else -> "" }
@@ -77,10 +79,29 @@ class Tests(private val store: Store, private val study: Study, private val rand
         return open("model", "Model test", a["minutes"].int(), a["negative"].text()?.toDoubleOrNull() ?: 0.0, ids.mapNotNull(store::question))
     }
 
+    /** An exam's name with its year, so that papers of different years can be told apart. */
+    private fun nameOf(exam: Long): String? = store.exams().firstOrNull { it.id == exam }?.heading?.takeIf { it.name.isNotEmpty() }?.let { h -> listOfNotNull(h.name, h.year?.toString()?.takeIf { it !in BanglaText.asciiDigits(h.name) }).joinToString(", ") }
+
+    // ---- written papers ----
+
+    /** from: an exam's number, or mixed with so many questions of each form. The person writes on paper and ticks the points afterwards. */
+    fun paper(a: JsonObject): Long {
+        val exam = a["from"].text()?.toLongOrNull()
+        val list = if (exam != null) store.questions("WHERE ${Written.WHERE} AND q.id IN (SELECT question_id FROM seen WHERE exam_id = $exam) ORDER BY (SELECT MIN(number) FROM seen s WHERE s.question_id = q.id AND s.exam_id = $exam), q.id")
+        else (a["forms"] as? JsonObject).let { f -> Written.FORMS.flatMap { form -> study.written(form, f?.get(form).int() ?: 0, again = true) } }.mapNotNull(store::question)
+        if (list.isEmpty()) throw Refused("Choose at least one question.")
+        val title = exam?.let(::nameOf) ?: "Written paper"
+        return open(PAPER, title, a["minutes"].int() ?: list.sumOf(Written::minutes), 0.0, list)
+    }
+
+    /** The marks the person gave with the ticked points, all marks, and how many questions were marked. */
+    fun paperScore(id: Long): Triple<Double, Int, Int> = items(id).let { all -> Triple(all.sumOf { Written.marks(it.shown.question) * (it.chosen ?: 0) / 100.0 }, all.sumOf { Written.marks(it.shown.question) }, all.count { it.chosen != null }) }
+
+    /** [chosen] is the option, or for a written question how many percent of its points were there. */
     class Item(val position: Int, val shown: Shown, val chosen: Int?, val flag: Boolean)
 
     fun items(id: Long): List<Item> = db.query("SELECT position, question_id, options, chosen, flag FROM test_item WHERE test_id = $id ORDER BY position") { r -> listOf(r.long(0), r.long(1), r.text(2)!!, r.intOrNull(3), r.int(4)) }.mapNotNull { r ->
-        store.question(r[1] as Long)?.let { q -> Item((r[0] as Long).toInt(), Shown(q, (r[2] as String).split(",").map { it.toInt() }.takeIf { it.size == q.options.size } ?: q.options.indices.toList()), r[3] as Int?, r[4] == 1) }
+        store.question(r[1] as Long)?.let { q -> Item((r[0] as Long).toInt(), Shown(q, (r[2] as String).split(",").mapNotNull { it.toIntOrNull() }.takeIf { it.size == q.options.size } ?: q.options.indices.toList()), r[3] as Int?, r[4] == 1) }
     }
 
     fun mark(id: Long, position: Int, chosen: Int?, flag: Boolean) = db.run("UPDATE test_item SET chosen = ?, flag = ? WHERE test_id = ? AND position = ? AND EXISTS (SELECT 1 FROM test WHERE id = ? AND finished IS NULL)", chosen, if (flag) 1 else 0, id, position, id)
@@ -88,9 +109,9 @@ class Tests(private val store: Store, private val study: Study, private val rand
     /** Closes the test. Mistakes go back into learning by themselves, and so do right answers the person was not sure of. */
     fun finish(id: Long) {
         if (db.count("SELECT COUNT(*) FROM test WHERE id = $id AND finished IS NULL") == 0) return
-        val daily = db.one("SELECT kind FROM test WHERE id = $id") { it.text(0) } == "daily"
+        val kind = db.one("SELECT kind FROM test WHERE id = $id") { it.text(0) }
         db.together {
-            for (i in items(id)) if (i.chosen != null) study.answer(i.shown.question.id, i.chosen, if (i.flag) "guess" else null, 0, if (daily) "test" else "model")
+            for (i in items(id)) if (i.chosen != null) study.answer(i.shown.question.id, i.chosen, if (i.flag) "guess" else null, 0, when (kind) { "daily" -> "test"; PAPER -> "session"; else -> "model" })
             db.run("UPDATE test SET finished = ? WHERE id = ?", store.now().toEpochMilli(), id)
         }
         study.markDay()

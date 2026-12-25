@@ -3,6 +3,8 @@ import { api } from './phone.js';
 import { h, btn, act, say, count, dateOf, inDays, pieces, jobCard } from './ui.js';
 import { readyApp, lessonButton } from './askai.js';
 import { cards } from './bank.js';
+import { listenButton } from './listen.js';
+import { paperLine } from './write.js';
 
 const enc = encodeURIComponent, back = () => btn('‹ Back', () => history.back(), 'plain back');
 const known = x => x.met ? `You would likely remember ${x.known} of ${x.all} now.` : `${x.all.toLocaleString('en')} to learn. Nothing started yet.`;
@@ -31,11 +33,13 @@ export async function topic(go, code, name = '') {
   const part = (title, list, own) => (list || own && (soon || make)) && [h('h2', title), list, own && [soon, make]];
   const cardList = t.word.length > 0 && h('div.lines', t.word.map(w => h('div.wordline', { onclick: () => location.hash = 'q/' + w.id }, h('b', w.text), h('span', w.options[0]))));
   return [back(), h('p.small.soft', { style: 'margin:0' }, btn(t.name, () => location.hash = 'subject/' + code, 'inline')), h('h1', { style: 'margin-top:0' }, name || 'Without a topic'),
-    t.all > 0 && [h('p.soft', known(t)), bar(t), btn('Learn ten', () => location.hash = `learn/topic/${code}/${enc(name)}`, 'main wide gap'), h('p.small.soft.center', { style: 'margin:8px 0 0' }, todo || 'Everything is learned. Ten more keep it fresh.')],
+    t.all > 0 && [h('p.soft', known(t)), bar(t), h('div.pair', btn('Learn ten', () => location.hash = `learn/topic/${code}/${enc(name)}`, 'main'), code !== 'math' && code !== 'mental' && listenButton('topic', code, name)), h('p.small.soft.center', { style: 'margin:8px 0 0' }, todo || 'Everything is learned. Ten more keep it fresh.')],
+    ['সাম্প্রতিক বাংলাদেশ', 'সাম্প্রতিক বিশ্ব'].includes(name) && btn('Get the newest facts', () => location.hash = 'news', 'wide next'),
     t.now && h('div.center', btn('Suggest another topic', act(async () => { const x = await api('topicNext'); if (!x || x.topic === name && x.subject === code) return say('There is no other topic right now.'); location.replace(`#topic/${x.subject}/${enc(x.topic)}`); }), 'plain')),
     !name && t.all > 0 && h('div', { style: 'margin-top:20px' }, working || h('div.note', h('p', 'The AI can look for the topics of these.'), btn('Sort them', act(() => api('topicSort', { subject: code }), redo), 'main'))),
     part('Notes', t.note.length > 0 && t.note.map(leaf), !!name && !words), part('Words', cardList, !!name && words),
     name && t.all > 0 && h('div.help', { style: 'margin-top:12px' }, lessonButton(t)),
+    t.written.length > 0 && [h('h2', 'To write on paper'), h('div.lines', t.written.map(paperLine))],
     first.total > 0 && [h('h2', count(first.total, 'question')), cards(first, want)]];
 }
 
@@ -52,7 +56,7 @@ export async function week(go) {
   const title = d => d === w.day ? 'Today' : d === w.day - 1 ? 'Yesterday' : dateOf(d).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
   const list = h('div' + (cover ? '.cover' : ''), w.days.map(d => [d.day, d.items.filter(i => !only || i.missed)]).filter(([, l]) => l.length).map(([d, l]) => [h('h2', title(d)), h('div.lines', l.map(i => reading(i)))]));
   const seg = h('div.seg', { style: 'margin-top:16px' }, [[false, `All ${all.length}`], [true, `Only missed ${bad}`]].map(([v, t]) => btn(t, () => { only = v; redo(); }, '', { 'aria-pressed': String(only === v), disabled: v && !bad })));
-  return [back(), h('h1', 'Last seven days'), h('p.soft', 'Read through it once a week. That takes a few minutes and keeps a lot.'), btn('Practise ten of these', () => location.hash = 'learn/week', 'main wide'), seg,
+  return [back(), h('h1', 'Last seven days'), h('p.soft', 'Read through it once a week. That takes a few minutes and keeps a lot.'), h('div.pair', btn('Practise ten', () => location.hash = 'learn/week', 'main'), listenButton('week')), seg,
     h('label.tick', h('input', { type: 'checkbox', checked: cover, onchange: e => { cover = e.target.checked; list.classList.toggle('cover', cover); list.querySelectorAll('.open').forEach(x => x.classList.remove('open')); } }), h('span', 'Cover the answers', h('br'), h('span.small.soft', 'Say it to yourself first, then tap to see it.'))), list];
 }
 
@@ -61,7 +65,7 @@ export async function mistakes(go) {
   const side = q => [q.lapses > 0 && `Missed ${q.lapses === 1 ? 'once' : q.lapses === 2 ? 'twice' : q.lapses + ' times'}`, !q.hold && `comes back ${inDays(q.due)}`].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase());
   const group = (title, text, l, extra) => l.length > 0 && [h('h2', title), text && h('p.small.soft', text), h('div.lines', l.map(q => h('div', reading(q, side(q)), extra?.(q))))];
   if (!all.length) return [back(), h('h1', 'Your mistakes'), h('p', 'None right now. What you miss comes here, and leaves again when you know it well.')];
-  return [back(), h('h1', 'Your mistakes'), h('p.soft', 'A question leaves this list by itself when you remember it for three weeks.'), open.length > 0 && btn('Practise ten', () => location.hash = 'learn/mistakes', 'main wide'),
+  return [back(), h('h1', 'Your mistakes'), h('p.soft', 'A question leaves this list by itself when you remember it for three weeks.'), open.length > 0 && h('div.pair', btn('Practise ten', () => location.hash = 'learn/mistakes', 'main'), listenButton('mistakes')),
     group('Missed again and again', 'Tap one and write your own memory trick into it. That helps more than another repetition.', hard), group(hard.length ? 'Missed before' : 'Not learned well yet', null, other),
     group('Resting', 'These are not asked until you wake them up.', rest, q => btn('Wake it up', act(async () => { await api('hold', { id: q.id, on: false }); say('It comes back into learning'); }, () => go(true)), 'plain quiet'))];
 }

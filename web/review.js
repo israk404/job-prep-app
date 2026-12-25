@@ -1,14 +1,14 @@
 // The review desk. One question at a time with its picture, or a list to choose many at once.
 import { api } from './phone.js';
 import { locate, cutOut } from './prepare.js';
-import { h, btn, act, ask, say, hush, count, day, LETTERS, KIND, PARTS, STATE, stateOf, cutting, pageView, thumbs, grow, doubtful, differences, pieces, brief, jobCard, busy, plainEnd, field, maker } from './ui.js';
+import { h, btn, act, ask, say, hush, count, day, LETTERS, KIND, FORM, PARTS, STATE, stateOf, sourceButton, hostOf, cutting, pageView, thumbs, grow, doubtful, differences, pieces, brief, jobCard, busy, plainEnd, field, maker } from './ui.js';
 import { askButton, readyApp } from './askai.js';
 import { examField } from './exam.js';
 import { practise } from './practice.js';
 
 const GROUP = { look: 'Look closely', ready: 'Ready to approve' }, OTHER = { old: 'Answers that may be out of date', rejected: 'Rejected' }, MANY = { mcq: 'MCQ', written: 'Written questions', note: 'Notes', word: 'Words' };
 /** Why something needs a look of its own. */
-const WHY_LOOK = { open: 'No AI has checked this yet.', differ: 'The AIs do not agree.', missing: 'Part of it is missing on the page.', none: 'No option seems to be right.', unread: 'Not compared with its picture yet.', word: 'It has a word the phone does not know.', time: 'The answer can change with time.', drawing: 'It needs its drawing.', written: 'Compare it with its picture.', problem: 'The second AI found something.' };
+const WHY_LOOK = { open: 'No AI has checked this yet.', differ: 'The AIs do not agree.', missing: 'Part of it is missing on the page.', none: 'No option seems to be right.', unread: 'Not compared with its picture yet.', word: 'It has a word the phone does not know.', time: 'The answer can change with time.', drawing: 'It needs its drawing.', written: 'Compare it with its picture.', news: 'This comes from the web. Open its source if you are not sure.', problem: 'The second AI found something.' };
 let filter = null, exam = null, kind = null, listing = false, at = null, subjects = null, hide = false;
 const chosen = new Set();
 
@@ -129,7 +129,7 @@ function folders(q, edit) {
 }
 
 /** Where something comes from, in a few words. */
-const origin = (q, seen) => seen?.title ?? (q.facts ? 'From questions in your bank' : q.own != null ? 'From your text' : seen?.exam ? 'Exam without a name' : seen?.file ? 'From ' + seen.file.replace(/\.pdf$/i, '') : q.made ? 'Made by AI' : 'Not from an exam');
+const origin = (q, seen) => q.link ? seen?.file ?? 'From the web' : seen?.title ?? (q.facts ? 'From questions in your bank' : q.own != null ? 'From your text' : seen?.exam ? 'Exam without a name' : seen?.file ? 'From ' + seen.file.replace(/\.pdf$/i, '') : q.made ? 'Made by AI' : 'Not from an exam');
 const pager = nav => h('span.row.pager', nav.prev && btn('‹', nav.prev, 'plain', { 'aria-label': 'Previous one' }), h('span.num', nav.place), nav.next && btn('›', nav.next, 'plain', { 'aria-label': 'Next one' }));
 /** The row that decides. body() gives what is saved. */
 const decision = (q, nav, body, check = () => {}) => q.review === 2 ? [btn('Bring back to review', act(async () => { await api('reopen', { ids: [q.id] }); say('It waits for review again'); nav.redo(); }), 'main')] : [
@@ -187,12 +187,13 @@ function paper(q, nav) {
 
   return h('article.paper',
     h('div.row.small.soft', h('span', !seen?.title && seen?.exam ? btn('Name this exam', () => askName(seen.exam, () => nav.reload ? nav.reload() : nav.redo()), 'inline') : origin(q, seen), seen?.number != null && `, question ${seen.number}`), pager(nav)),
-    q.made && h('p.small.soft', { style: 'margin:0 0 6px' }, h('b', 'Made by AI'), ` ${q.own ? 'from your text' : 'from this page'}. Check the answer and the other options.`), q.why && !['missing', 'word', time && 'time', q.other && 'differ'].includes(q.why) && h('p.small.state.NEEDS_REVIEW', { style: 'margin:0 0 6px' }, WHY_LOOK[q.why]),
-    q.own ? null : picture, q.own && h('details.source', h('summary', 'Your text'), h('p', q.own)), time && h('p.note.warn', time), q.status === 'INCOMPLETE' && h('p.note.warn', 'Part of this question is missing on the page. Fill it in from the picture, or reject it.'), other, !other && q.unclear.length > 0 && h('p.small.soft', { style: 'margin:4px 0 0' }, 'Compare the underlined words with the picture.'), words, sheet, opinions,
+    q.link && h('div.note', h('p.small', WHY_LOOK.news), sourceButton(q, 'Open ' + hostOf(q))),
+    q.made && !q.link && h('p.small.soft', { style: 'margin:0 0 6px' }, h('b', 'Made by AI'), ` ${q.own ? 'from your text' : 'from this page'}. Check the answer and the other options.`), q.why && !['missing', 'word', 'news', time && 'time', q.other && 'differ'].includes(q.why) && h('p.small.state.NEEDS_REVIEW', { style: 'margin:0 0 6px' }, WHY_LOOK[q.why]),
+    q.own || q.link ? null : picture, q.own && h('details.source', h('summary', 'Your text'), h('p', q.own)), time && h('p.note.warn', time), q.status === 'INCOMPLETE' && h('p.note.warn', 'Part of this question is missing on the page. Fill it in from the picture, or reject it.'), other, !other && q.unclear.length > 0 && h('p.small.soft', { style: 'margin:4px 0 0' }, 'Compare the underlined words with the picture.'), words, sheet, opinions,
     h('hr'), reason, h('hr'), filed,
     q.seen.filter(s => s !== seen && s.title).length > 0 && h('p.small.soft', 'Also asked in ' + q.seen.filter(s => s !== seen && s.title).map(s => s.title).join(', ')),
     q.similar && h('details', h('summary', 'A similar question is in your bank'), h('p', q.similar.text), h('p.soft', q.similar.options.map((o, i) => `${LETTERS[i]}) ${o}`).join('  '))),
-    h('div.help', askButton(q), q.review === 1 && q.sum && btn('Same type, new numbers', act(async e => { const b = e.currentTarget; b.textContent = 'Making new ones…'; try { await practise(q); } finally { b.textContent = 'Same type, new numbers'; } })), btn('Ask the AI again', act(() => again([q], nav.redo)))), bar);
+    h('div.help', askButton(q), q.review === 1 && q.sum && btn('Same type, new numbers', act(async e => { const b = e.currentTarget; b.textContent = 'Making new ones…'; try { await practise(q); } finally { b.textContent = 'Same type, new numbers'; } })), !q.link && btn('Ask the AI again', act(() => again([q], nav.redo)))), bar);
 }
 
 // ---- notes, words and written questions ----
@@ -241,27 +242,30 @@ function noteLines(edit) {
 }
 
 function cardPaper(q, nav) {
-  const edit = { text: q.text, lines: [...q.options], explanation: q.explanation ?? '', subject: q.subject ?? '', topic: q.topic ?? '', changes: q.changes }, seen = q.seen.find(s => s.page === q.page) ?? q.seen[0];
-  const head = writing(() => edit.text, v => { edit.text = v; }, v => v || h('span.soft', 'Tap to write'), { note: 'the heading', word: 'the word' }[q.kind] ?? 'the question', 'div.ask');
+  const edit = { text: q.text, lines: [...q.options], explanation: q.explanation ?? '', subject: q.subject ?? '', topic: q.topic ?? '', changes: q.changes, form: q.form, marks: q.printedMarks ?? '' }, seen = q.seen.find(s => s.page === q.page) ?? q.seen[0], paper = q.kind === 'written';
+  const head = writing(() => edit.text, v => { edit.text = v; }, v => !v ? h('span.soft', 'Tap to write') : paper ? doubtful(v, q.doubt, q.unclear) : v, { note: 'the heading', word: 'the word' }[q.kind] ?? 'the question', 'div.ask');
   const small = (label, i) => h('div.part', h('span.small.soft', label), writing(() => edit.lines[i] ?? '', v => { edit.lines[i] = v; }, v => v || h('span.soft', '–'), label.toLowerCase()));
   const points = h('div.notelines'), drawPoints = () => points.replaceChildren(...edit.lines.map((_, i) => h('div.noteline', writing(() => edit.lines[i], v => { edit.lines[i] = v; }, v => v || h('span.soft', '(empty, will be left out)'), 'this point'))), btn('Add a point', () => { edit.lines.push(''); drawPoints(); points.querySelectorAll('.writable')[edit.lines.length - 1].start(); }, 'plain'));
-  if (q.kind === 'written') drawPoints();
+  if (paper) drawPoints();
+  // The kind and the marks decide how long the answer should be and how much time it gets.
+  const marks = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 200, value: String(edit.marks), placeholder: `usually ${q.marks}`, oninput: () => { edit.marks = marks.value; } }), sort = paper && h('div.two', { style: 'margin-bottom:14px' }, field('Kind', h('select', { onchange: e => { edit.form = e.target.value; } }, Object.entries(FORM).map(([k, t]) => h('option', { value: k, selected: k === q.form }, t)))), field('Marks', marks));
   const middle = q.kind === 'note' ? [h('p.small.soft', { style: 'margin:0 0 4px' }, 'Tap a word to hide it for learning, or to show it again.'), noteLines(edit)]
     : q.kind === 'word' ? PARTS.map(small)
-    : [h('h4', 'Points of a full answer'), points, h('h4', 'Model answer'), writing(() => edit.explanation, v => { edit.explanation = v; }, v => v || h('span.soft', 'None yet. Tap to write one. With an answer it comes into your learning.'), 'the model answer')];
-  const body = () => ({ id: q.id, text: edit.text, options: edit.lines, explanation: edit.explanation, subject: edit.subject, topic: edit.topic, changes: edit.changes });
+    : [h('h4', 'Points of a full answer'), points, h('h4', 'Model answer'), writing(() => edit.explanation, v => { edit.explanation = v; }, v => v || h('span.soft', 'None yet. Tap to write one.'), 'the model answer')];
+  const body = () => ({ id: q.id, text: edit.text, options: edit.lines, explanation: edit.explanation, subject: edit.subject, topic: edit.topic, changes: edit.changes, ...(paper ? { form: edit.form, marks: +edit.marks || null } : {}) });
+  const why = paper && q.why === 'open' ? 'There is no model answer yet.' : paper && q.why === 'written' && !q.explanation ? 'The AI wrote no answer for this one. Write it yourself, or approve it as it is.' : WHY_LOOK[q.why];
   const short = q.own && q.own.length < 400, picture = q.page && q.images ? cutting(q) : null;
   return h('article.paper',
     h('div.row.small.soft', h('span', h('b', KIND[q.kind]), ', ' + origin(q, seen).replace(/^./, c => c.toLowerCase()), seen?.number != null && `, question ${seen.number}`), pager(nav)),
-    q.why === 'problem' ? h('div.note.warn', h('b', WHY_LOOK.problem), h('p', q.note)) : q.why ? h('p.small.state.NEEDS_REVIEW', { style: 'margin:0 0 6px' }, WHY_LOOK[q.why]) : null,
-    q.kind === 'written' && picture, head, middle,
-    q.own && h('details.source', { open: !!short }, h('summary', q.facts ? 'The questions it was made from' : 'Your text'), h('p', q.own)), q.kind !== 'written' && picture && h('details.source', h('summary', 'The page it comes from'), picture),
-    h('hr'), folders(q, edit), h('div.decide.wrap', decision(q, nav, body)));
+    q.why === 'problem' ? h('div.note.warn', h('b', WHY_LOOK.problem), h('p', q.note)) : q.why ? h('p.small.state.NEEDS_REVIEW', { style: 'margin:0 0 6px' }, why) : null,
+    paper && picture, head, paper && q.unclear.length > 0 && picture && h('p.small.soft', 'Compare the underlined words with the picture.'), middle,
+    q.own && h('details.source', { open: !!short }, h('summary', q.facts ? 'The questions it was made from' : 'Your text'), h('p', q.own)), !paper && picture && h('details.source', h('summary', 'The page it comes from'), picture),
+    h('div.help', askButton(q)), h('hr'), sort, folders(q, edit), h('div.decide.wrap', decision(q, nav, body)));
 }
 
 /** What the source and each AI say, side by side. */
 function opinion(q, answer, open) {
-  if (q.kind !== 'mcq') return {};
+  if (q.kind !== 'mcq' || q.link) return {};
   const says = [q.printed != null && { who: q.made ? 'Maker' : 'Source', option: q.printed === 'none' ? null : +q.printed, none: q.printed === 'none' }, ...q.votes.map(v => ({ who: maker(v.model), option: v.option, none: v.option == null, why: v.reason }))].filter(Boolean);
   if (!says.length) return { says: q.checked ? [] : [h('span.small.soft', 'The AI has not checked this answer yet.')] };
   const same = says.every(s => s.option === says[0].option && s.none === says[0].none);

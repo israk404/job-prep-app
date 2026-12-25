@@ -36,6 +36,7 @@ export async function add(go, page) {
     h('div.tiles', tile('photo', 'Photos', 'Pages, screenshots', filePicker('image/*', true, take)), tile('camera', 'Camera', 'Take a photo now', shoot), tile('pdf', 'PDF', 'Whole or in parts', filePicker('application/pdf', true, take)), tile('text', 'Text', 'Write or paste')),
     problems.length > 0 && h('div.note.warn', h('b', 'Some files had problems'), problems.map(p => h('p.small', p))),
     busy(s) && jobCard(s, () => goTo(true)), left.length > 0 && h('nav.more', left),
+    h('nav.more', { 'aria-label': 'More to add' }, line('Current affairs', 'from the web', 'news')),
     papers.length > 0 && [h('h2', 'PDFs with pages left'), h('div.lines', papers.map(p => btn([h('span.grow', bare(p.name), h('div.meter', h('i', { style: `width:${100 * p.done / p.pages}%` }))), h('span.soft.num', `${p.done} of ${p.pages}`)], () => location.hash = 'pdf/' + p.id, 'folder')))],
     h('p.small.soft', { style: 'margin-top:22px' }, 'You choose what it becomes: MCQ, written questions, notes or words. Everything waits in Review for your approval. In other apps, share a photo, a PDF or some text with Job Prep.')];
 }
@@ -60,7 +61,7 @@ export async function take(files) {
 
 const SAYS = {
   mcq: s => s === 'text' ? 'MCQ: questions in the text are copied. If there are none, the AI makes some.' : 'MCQ: questions are copied exactly as printed.',
-  written: s => s === 'text' ? 'Written: with the points of a full answer.' : 'Written: exam questions without options.',
+  written: () => 'Written: questions without options. The AI writes the points and a model answer.',
   note: () => 'Note: short lines with the key words hidden, made only from what is there.',
   word: () => 'Words: one card for each, with meaning, synonyms, opposite and an example.'
 };
@@ -93,7 +94,7 @@ function wishForm({ source, key, last, size, begin, ready = () => true }) {
     start.disabled = !w.makes.size || !ready() || !s.pages;
     if (!w.makes.size) return sum.textContent = 'Choose at least one.';
     if (!s.pages) return sum.textContent = '';
-    const e = await api('estimate', { questions: Math.max(1, Math.round(cards ? s.pages * 5 : s.questions || s.pages * 15)), images: s.images, letters: s.letters ?? 0, make: cards || w.way === 'none' || source === 'text' }).catch(() => null);
+    const e = await api('estimate', { questions: Math.max(1, Math.round(cards ? s.pages * 5 : s.questions || s.pages * 15)), images: s.images, letters: s.letters ?? 0, make: cards || w.way === 'none' || source === 'text', write: w.makes.has('written') && !w.makes.has('mcq') }).catch(() => null);
     if (mine !== turn || !e) return;
     w.estimate = e;
     const much = !cards && source !== 'text' && `About ${count(Math.max(1, Math.round(s.questions || s.pages * 15)), 'question')}`, cost = !e.hasKey ? '' : e.free ? 'free with your Gemini key' : e.cost < .01 ? 'less than $0.01' : `about ${money(e.cost)}`;

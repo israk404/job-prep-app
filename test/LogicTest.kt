@@ -246,4 +246,40 @@ class LogicTest {
         p(Making.About("মুক্তিযুদ্ধ", false)).let { assertTrue("exam questions about “মুক্তিযুদ্ধ”" in it); assertTrue("Add no fact" in it); assertTrue("[[১৭ এপ্রিল ১৯৭১]]" in it); assertFalse("One note for each topic of the source." in it) }
         p(Making.About("সুদকষা", true)).let { assertTrue("rules, formulas and quick ways" in it); assertFalse("Add no fact" in it) }
     }
+
+    @Test fun writtenQuestionsAreRepeatsOnlyWhenTheirEndAgreesToo() {
+        val head = "নিচের বাক্যগুলোর ভুল সংশোধন করে আবার লিখুন এবং কেন ভুল তা এক বাক্যে বলুন। "
+        assertEquals(QuestionMatch.SAME, Repeats.sameWritten("মুজিবনগর সরকারের গঠন ও গুরুত্ব আলোচনা করুন।", "মুজিবনগর সরকারের গঠন ও গুরুত্ব আলোচনা করুন"))
+        assertNotEquals("two parts of one question", QuestionMatch.SAME, Repeats.sameWritten(head + "(ক) সে আরোগ্য হয়েছে।", head + "(খ) আমার কথাই প্রমাণ হলো।"))
+        assertNotEquals(QuestionMatch.SAME, Repeats.sameWritten("একটি সংখ্যার ২৫% কত হলে সংখ্যাটি ৮০ হবে?", "একটি সংখ্যার ২০% কত হলে সংখ্যাটি ৮০ হবে?"))
+        val f = Finder(); f.put(Stored(1, "মুজিবনগর সরকারের গঠন ও গুরুত্ব আলোচনা করুন।", emptyList(), true))
+        assertEquals(QuestionMatch.SAME, f.find("মুজিবনগর সরকারের গঠন ও গুরুত্ব আলোচনা করুন।", listOf("একটি নতুন তথ্য"), true)!!.second); assertEquals("asked with options it is another question", QuestionMatch.RELATED, f.find("মুজিবনগর সরকারের গঠন ও গুরুত্ব আলোচনা করুন।", listOf("ক", "খ"))!!.second)
+    }
+
+    @Test fun writtenAnswersComeInPortions() {
+        fun q(form: String?, marks: Int? = null) = Question(1, Kind.WRITTEN, "q", emptyList(), null, PrintedKey.Missing, Status.NEEDS_REVIEW, null, null, null, null, null, null, false, null, true, null, null, 0, null, null, null, null, false, false, form, marks)
+        assertEquals(8, Written.together(List(12) { q("short") }).size); assertEquals(2, Written.together(List(5) { q("long") }).size); assertEquals(listOf("translate", "translate", "sum", "short"), Written.together(listOf(q("translate"), q("translate"), q("sum"), q(null), q("sum"))).map { it.form ?: "short" })
+        assertEquals(5, Written.marks(q(null))); assertEquals(12, Written.minutes(q("long", 10))); assertEquals(2, Written.minutes(q("short", 1))); assertEquals(25, Written.minutes(q("long")))
+        assertTrue(Written.known(60)); assertTrue(Written.known(1)); assertFalse(Written.known(59)); assertFalse(Written.known(null)); assertFalse(Written.known(0))
+        Written.prompt(listOf(q("long", 20), q("sum"))).let { assertTrue(it, "1. [long, 20 marks] q" in it && "2. [sum] q" in it) }
+        Written.parse("""{"answers":[{"id":1,"p":["এক"," "],"x":"উত্তর"},{"id":2,"p":[],"x":["১) ধাপ","২) ফল"]},{"id":3,"p":["x"],"x":""}]}""").let { assertEquals(setOf(1, 2), it.keys); assertEquals(listOf("এক"), it[1]!!.points); assertEquals("১) ধাপ\n২) ফল", it[2]!!.text) }
+        Reading.parse("""{"questions":[{"n":3,"q":"অনুবাদ করুন: The sun rises.","o":[],"key":null,"x":null,"written":true,"form":"translate","m":"১০"},{"n":4,"q":"রচনা লিখুন","o":[],"written":true,"form":"poem","m":0}]}""")!!.questions.let { assertEquals("translate", it[0].form); assertEquals(10, it[0].marks); assertNull(it[1].form); assertNull(it[1].marks) }
+        assertTrue("\"form\": \"sum\"" in Reading.imagePrompt()); assertFalse("\"form\"" in Reading.imagePrompt(setOf(Kind.MCQ))); assertTrue("each part is a question of its own" in Reading.typedPrompt(listOf("x"), null, setOf(Kind.WRITTEN)))
+    }
+
+    @Test fun whatIsReadAloudChangesTheVoiceWithTheScript() {
+        fun s(t: String) = Listening.split(t).map { (if (it.english) "en:" else "bn:") + it.text }
+        assertEquals(listOf("bn:মুজিবনগর সরকার শপথ নেয় ১৭ এপ্রিল ১৯৭১।"), s("মুজিবনগর সরকার শপথ নেয় [[১৭ এপ্রিল ১৯৭১]]।"))
+        assertEquals(listOf("en:Abandon", "bn:শব্দের অর্থ কী?"), s("‘Abandon’ শব্দের অর্থ কী?")); assertEquals(listOf("bn:পরিত্যাগ করা", "en:to leave completely"), s("পরিত্যাগ করা, to leave completely"))
+        assertEquals(listOf("en:He is good blank mathematics."), s("He is good ___ mathematics.")); assertEquals(listOf("bn:ঢাকা খালি ঘর রাজধানী"), s("ঢাকা ____ রাজধানী")); assertEquals(emptyList<String>(), s(" … ")); assertEquals(listOf("bn:১৯৭১"), s("১৯৭১"))
+        fun q(kind: String, text: String, options: List<String>, answer: Int? = null, subject: String = "english", why: String? = null) = Question(7, kind, text, options, answer, PrintedKey.Missing, Status.VERIFIED, null, why, null, null, subject, null, false, null, true, null, null, 1, null, null, null, null, false, false)
+        Listening.item(q("mcq", "রাজধানী কোনটি?", listOf("ঢাকা", "খুলনা"), 0))!!.let { assertEquals("ঢাকা", it.answer); assertEquals("ঢাকা", it.reply.single().text) }
+        Listening.item(q("mcq", "নিচের কোনটি পদ্মার শাখা নদী?", listOf("কুমার", "তিস্তা", "সুরমা"), 0))!!.let { assertEquals(listOf("নিচের কোনটি পদ্মার শাখা নদী?", "কুমার।", "তিস্তা।", "সুরমা।"), it.ask.map { p -> p.text }); assertEquals("কুমার", it.reply.single().text); assertTrue("\n– তিস্তা" in it.show) }
+        for (t in listOf("কোনটি মৌলিক পদার্থ নয়?", "কোন বাক্যটি ঠিক?" to "উপরের সবগুলো", "Which of the following is a noun?", "Choose the correct sentence.", "কোনটি সঠিক?")) { val (text, answer) = if (t is Pair<*, *>) t.first.toString() to t.second.toString() else t.toString() to "x y"; assertEquals(text, 3, Listening.item(q("mcq", text, listOf(answer, "b c"), 0))!!.ask.size) }
+        for (t in listOf("বাংলাদেশের জাতীয় ফুল কোনটি?", "Who wrote Hamlet?")) assertEquals(t, 1, Listening.item(q("mcq", t, listOf("ab", "cd"), 0))!!.ask.size)
+        for (t in listOf("কোন বানানটি শুদ্ধ?", "Choose the correct spelling :", "Which word is correctly spelt?")) assertNull(t, Listening.item(q("mcq", t, listOf("ab", "cd"), 0)))
+        assertNull("a calculation is not for the ears", Listening.item(q("mcq", "২ + ২ কত?", listOf("৪", "৫"), 0, "math"))); assertNull(Listening.item(q("mcq", "নেই", listOf("ক", "খ"), null)))
+        assertEquals(listOf("পরিত্যাগ করা", "to leave", "He had to abandon it."), Listening.item(q("word", "Abandon", listOf("পরিত্যাগ করা; to leave", "desert", "", "He had to abandon it.")))!!.reply.map { it.text })
+        assertEquals(2, Listening.item(q("note", "শপথ", listOf("এক [[দুই]]", "তিন")))!!.reply.size); assertEquals("উত্তর", Listening.item(q("written", "কেন?", emptyList(), why = "উত্তর"))!!.answer); assertNull(Listening.item(q("written", "কেন?", emptyList())))
+    }
 }

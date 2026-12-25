@@ -4,7 +4,7 @@ import { h, btn, act, ask, say, count, money, when, day, dateOf, field, filePick
 import { SIZE, sizeOf } from './today.js';
 import { APPS, useApp, handOver } from './askai.js';
 
-const ROLE = { READ: 'Reads the pages', LOOK: 'Reads doubtful questions again', FIRST: 'Solves the questions', SECOND: 'Gives a second opinion', JUDGE: 'Decides when the two differ, writes notes and new questions' };
+const ROLE = { READ: 'Reads the pages', LOOK: 'Reads doubtful questions again', FIRST: 'Solves the questions', SECOND: 'Gives a second opinion', JUDGE: 'Decides when the two differ, writes notes, new questions and model answers' };
 const set = (name, value) => api('set', { name, value });
 const back = (to = 'settings') => btn('‹ Back', () => location.hash = to, 'plain back');
 

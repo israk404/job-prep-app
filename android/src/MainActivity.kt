@@ -37,6 +37,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -220,6 +221,11 @@ class MainActivity : Activity() {
                     "askAi" -> ok(id, JsonPrimitive(askAi(word(args, "app").orEmpty(), word(args, "text").orEmpty(), word(args, "image")?.let { Base64.decode(it, Base64.DEFAULT) })))
                     "copy" -> { copy(word(args, "text").orEmpty()); ok(id, JsonNull) }
                     "report" -> workers.execute { try { val t = state(); runOnUiThread { copy(t) }; ok(id, JsonNull) } catch (e: Exception) { failed(id, e.message ?: "The report could not be made.") } }
+                    "open" -> { val url = Uri.parse(word(args, "url").orEmpty()); if (url.scheme !in setOf("https", "http")) failed(id, "This is no web address.") else if (opens(Intent(Intent.ACTION_VIEW, url))) ok(id, JsonNull) else failed(id, "This phone has no browser.") }
+                    "listen" -> { askForNotices(); ListenService.start(this@MainActivity, playlist(Json.parseToJsonElement(args).jsonObject)); ok(id, JsonNull) }
+                    "listenDo" -> { val s = ListenService.current; if (word(args, "do") == "change") s?.change(word(args, "rate")?.toFloatOrNull() ?: 1f, word(args, "gap")?.toLongOrNull() ?: 3000L) else s?.act(word(args, "do").orEmpty()); ok(id, JsonNull) }
+                    "listenState" -> ok(id, ListenService.current?.let { s -> s.list?.let { l -> buildJsonObject { put("title", JsonPrimitive(l.title)); put("from", JsonPrimitive(l.from)); put("at", JsonPrimitive(l.at)); put("of", JsonPrimitive(l.items.size)); put("playing", JsonPrimitive(s.playing)); put("answered", JsonPrimitive(s.answered)); put("problem", JsonPrimitive(s.problem)); l.items.getOrNull(l.at)?.let { put("show", JsonPrimitive(it.show)); put("answer", JsonPrimitive(it.answer)) } } } } ?: JsonNull)
+                    "voices" -> { if (!opens(Intent("com.android.settings.TTS_SETTINGS"))) opens(Intent(Settings.ACTION_SETTINGS)); ok(id, JsonNull) }
                     "paste" -> ok(id, JsonPrimitive(clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()))
                     "backupState" -> ok(id, buildJsonObject { put("google", JsonPrimitive(phoneBackup())); put("folder", JsonPrimitive(app.folder?.let { "your folder “" + ChosenFolder.title(it) + "”" } ?: "Download, Job Prep")) })
                     "sendBackup" -> workers.execute {
@@ -238,6 +244,13 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) { failed(id, e.message ?: "This did not work.") }
         }
+    }
+
+    /** What the screen wants to hear: {"title": "", "from": "", "at": 0, "rate": 1.0, "gap": 3000, "items": [{"show": "", "answer": "", "ask": [{"t": "", "e": false}], "reply": []}]}. */
+    private fun playlist(a: JsonObject): Playlist {
+        fun JsonObject.text(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content.orEmpty()
+        fun JsonObject.said(k: String) = (this[k] as? JsonArray).orEmpty().map { it.jsonObject }.map { Speech(it.text("t"), it.text("e") == "true") }
+        return Playlist(a.text("title"), a.text("from"), (a["items"] as? JsonArray).orEmpty().map { it.jsonObject }.map { Spoken(it.text("show"), it.text("answer"), it.said("ask"), it.said("reply")) }, a.text("at").toIntOrNull() ?: 0, a.text("rate").toFloatOrNull() ?: 1f, a.text("gap").toLongOrNull() ?: 3000L)
     }
 
     private fun window(id: Int, code: Int, intent: Intent) {

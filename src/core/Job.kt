@@ -34,6 +34,8 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         private const val LIVE = "q.kind = 'mcq' AND q.checked = 0 AND q.review <> 2 AND q.status <> 'INCOMPLETE'"
         /** Notes, words and written questions that an AI made and nobody has checked. */
         private const val CARDS = "q.kind <> 'mcq' AND q.checked = 0 AND q.review <> 2"
+        /** Written questions without an answer. What the AI has left out once is not asked for again. */
+        private const val UNANSWERED = "q.kind = 'written' AND q.review = 0 AND q.checked = 1 AND q.status <> 'INCOMPLETE' AND q.explanation IS NULL AND q.options = '[]' AND q.note IS NULL"
         private const val CROPS = 4
         private const val SORT = 40
         /** Settled questions that nobody has filed, or whose answer nobody has judged as lasting. */
@@ -45,7 +47,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
 
     fun waitingPages() = db.count("SELECT COUNT(*) FROM page WHERE state = 'queue'")
     private fun waitingAnswers() = db.count("SELECT COUNT(*) FROM question q WHERE $LIVE")
-    fun waitingChecks() = waitingAnswers() + db.count("SELECT COUNT(*) FROM question q WHERE $CARDS")
+    fun waitingChecks() = waitingAnswers() + db.count("SELECT COUNT(*) FROM question q WHERE ($CARDS) OR ($UNANSWERED)")
     fun waitingLooks() = db.count("SELECT COUNT(*) FROM question WHERE reread = 1")
     fun withoutSubject() = db.count("SELECT COUNT(*) FROM question q WHERE $UNSORTED AND q.subject IS NULL")
 
@@ -136,6 +138,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         nameExams()
         lookAgain()
         check()
+        answerWritten()
         checkCards()
         sort()
         sortTopics()
@@ -438,6 +441,26 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
     }
 
     // ---- notes, words and written questions ----
+
+    /** A paper prints only the questions, so an AI writes the model answers. Another one looks at them in [checkCards]. */
+    private fun answerWritten() {
+        val total = db.count("SELECT COUNT(*) FROM question q WHERE $UNANSWERED")
+        var done = 0; var silent = 0
+        while (true) {
+            val batch = Written.together(store.questions("WHERE $UNANSWERED ORDER BY q.page_id, q.id LIMIT 8"))
+            if (batch.isEmpty()) break
+            progress = progress.copy(stage = "Writing answers", done = done, total = total)
+            val got = Written.parse(ask(makers(), "write answers", Written.prompt(batch), emptyList(), true).second)
+            // One empty reply may be an accident.
+            if (got.isEmpty() && silent++ == 0) continue
+            db.together { batch.forEachIndexed { i, q ->
+                val a = got[i + 1]
+                if (a == null) db.run("UPDATE question SET note = ? WHERE id = ?", "The AI wrote no answer for this question.", q.id)
+                else db.run("UPDATE question SET options = ?, explanation = ?, source = 'ai', checked = 0 WHERE id = ?", a.points.packed(), a.text, q.id)
+            } }
+            done += batch.size; steps++; silent = 0
+        }
+    }
 
     /** Another AI looks at what an AI has made. Where it finds nothing wrong, the person may approve many at once. */
     private fun checkCards() {

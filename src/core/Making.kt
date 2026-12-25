@@ -46,6 +46,7 @@ If the source shows questions with options, copy each of them exactly as printed
     private const val WRITTEN = """
 "written": questions of a written exam, without options.
 If the source shows such questions, copy each of them exactly as printed, "new" false. "p" and "x" then hold only what the source prints as the answer.
+"form" is "sum" for a calculation, "translate" for a translation, "long" for an essay, letter, report or summary, otherwise "short". "m" is the printed marks or null.
 """
     private const val NEW_WRITTEN = """Only if the source shows no question at all, make one to three from it, with "new" true. "p" lists the 3 to 6 points a full answer needs, each in a few words, and "x" is a model answer of at most 120 words, both from the source only.
 """
@@ -81,7 +82,7 @@ One entry for every word, phrase, idiom, proverb, বাগধারা, সম�
 "w" is the word or phrase as it stands; for এক কথায় প্রকাশ it is the long phrase. "m" is its meaning: for an English word the Bangla meaning, then a semicolon and a short English meaning; for a Bangla word or idiom its simple Bangla meaning; for এক কথায় প্রকাশ the one word. "s" gives up to three words with the same meaning, "a" up to two with the opposite meaning, "e" one short example sentence, in the language of "w". Use null where there is none or you are not sure. Keep what the source itself gives.
 """
     private val SHAPE = mapOf(
-        Kind.MCQ to "\"questions\":[{\"n\":null,\"q\":\"\",\"o\":[\"\",\"\",\"\",\"\"],\"key\":\"ক\",\"x\":null,\"new\":true}]", Kind.WRITTEN to "\"written\":[{\"n\":null,\"q\":\"\",\"p\":[\"\",\"\"],\"x\":null,\"new\":true}]",
+        Kind.MCQ to "\"questions\":[{\"n\":null,\"q\":\"\",\"o\":[\"\",\"\",\"\",\"\"],\"key\":\"ক\",\"x\":null,\"new\":true}]", Kind.WRITTEN to "\"written\":[{\"n\":null,\"q\":\"\",\"form\":\"short\",\"m\":null,\"p\":[\"\",\"\"],\"x\":null,\"new\":true}]",
         Kind.NOTE to "\"notes\":[{\"h\":\"\",\"l\":[\"\",\"\"],\"doubt\":null}]", Kind.WORD to "\"words\":[{\"w\":\"\",\"m\":\"\",\"s\":null,\"a\":null,\"e\":null}]"
     )
 
@@ -111,6 +112,7 @@ One entry for every word, phrase, idiom, proverb, বাগধারা, সম�
     fun checkPrompt(items: List<Item>, sources: List<String>): String = buildString {
         append("Another AI made these study cards for a reader who prepares for job exams in Bangladesh. Check each one like a careful teacher.\n")
         append("\"ok\" is false if a fact, name, date, number, meaning or spelling in the card is wrong, or if it says something else than the source it names. Then \"problem\" says in one short sentence, in the language of the card, what is wrong and what would be right. Otherwise \"problem\" is null. Do not complain about style, about missing facts, or about anything you are not sure of.\n")
+        if (items.any { it.kind == Kind.WRITTEN }) append("Work out every calculation yourself, step by step, and compare the result. A translation has to say exactly what the given text says.\n")
         append(Answers.CHANGES).append(Subjects.RULES).append(Subjects.forPrompt)
         append("Return only JSON: {\"checks\":[{\"id\":1,\"ok\":true,\"problem\":null,\"s\":\"bangla\",\"t\":2,\"v\":false}]}\n\n")
         sources.forEachIndexed { i, t -> append("=== SOURCE ").append(i + 1).append(" ===\n").append(t).append("\n\n") }

@@ -1,6 +1,6 @@
 // The quiet row under an answered question: ask another AI, explain, check, edit.
 import { api } from './phone.js';
-import { h, btn, act, say, pageView, LETTERS, maker, list } from './ui.js';
+import { h, btn, act, say, pageView, sourceButton, LETTERS, maker, list } from './ui.js';
 import { askButton } from './askai.js';
 import { editor } from './review.js';
 import { practise } from './practice.js';
@@ -33,5 +33,6 @@ export function helpRow(q, changed) {
     if (!r.same) dispatchEvent(new CustomEvent('desk', { detail: r.left }));
   }));
   if (q.more) more();
-  return [out, h('div.help', { role: 'group', 'aria-label': 'Help with this question' }, askButton(q), !q.more && explain, same, check, !q.sum && keepNote(q), btn('Edit', edit))];
+  // What came from the web is newer than anything the AIs of this app know, so its source is the better proof.
+  return [out, h('div.help', { role: 'group', 'aria-label': 'Help with this question' }, askButton(q), q.link ? sourceButton(q) : [!q.more && explain, same, check], !q.sum && keepNote(q), btn('Edit', edit))];
 }

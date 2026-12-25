@@ -34,9 +34,9 @@ class Desk(private val store: Store, private val files: Files, private val words
 
     /** Everything that waits, in the order it stands on the pages, so the eyes just move down the picture. */
     private fun waiting(exam: Long?): List<Waiting> {
-        return db.query("SELECT q.id, q.kind, q.page_id, q.checked, q.doubt, q.status, q.answer, q.options, q.changes, q.picture FROM question q WHERE q.review = ${Store.WAITING}${from(exam)} ORDER BY $ORDER LIMIT 20000") { r ->
+        return db.query("SELECT q.id, q.kind, q.page_id, q.checked, q.doubt, q.status, q.answer, q.options, q.changes, q.picture, q.source, q.note IS NULL FROM question q WHERE q.review = ${Store.WAITING}${from(exam)} ORDER BY $ORDER LIMIT 20000") { r ->
             val status = Status.valueOf(r.text(5)!!)
-            Waiting(r.long(0), r.text(1)!!, if (r.isNull(2)) null else r.long(2), hold(r.text(1)!!, r.int(3) == 1, r.text(4), status, r.intOrNull(6), unpack(r.text(7)), r.int(8) == 1 && !r.isNull(8), r.int(9) == 1))
+            Waiting(r.long(0), r.text(1)!!, if (r.isNull(2)) null else r.long(2), hold(r.text(1)!!, r.int(3) == 1, r.text(4), status, r.intOrNull(6), unpack(r.text(7)), r.int(8) == 1 && !r.isNull(8), r.int(9) == 1, r.text(10), r.int(11) == 1))
         }
     }
     private fun from(exam: Long?) = if (exam != null) " AND q.id IN (SELECT question_id FROM seen WHERE exam_id = $exam)" else ""
@@ -93,14 +93,24 @@ class Desk(private val store: Store, private val files: Files, private val words
     fun unclear(q: Question): List<String> = if (q.doubt == null || q.doubt.startsWith("{")) emptyList() else unpack(q.doubt).filter { !known(it) }
 
     /** Why the person has to look at a question alone, or null when it may be approved together with others. */
-    fun hold(q: Question): String? = hold(q.kind, q.checked, q.doubt, q.status, q.answer, q.options, q.changes == true, q.picture)
+    fun hold(q: Question): String? = hold(q.kind, q.checked, q.doubt, q.status, q.answer, q.options, q.changes == true, q.picture, q.source, q.note == null)
 
-    private fun hold(kind: String, checked: Boolean, doubt: String?, status: Status, answer: Int?, options: List<String>, changes: Boolean, picture: Boolean): String? = when {
+    /** [source]: where the explanation or model answer comes from. [silent]: nothing was noted about it. */
+    private fun hold(kind: String, checked: Boolean, doubt: String?, status: Status, answer: Int?, options: List<String>, changes: Boolean, picture: Boolean, source: String?, silent: Boolean): String? = when {
         status == Status.INCOMPLETE -> "missing"
         !checked -> "open"
         doubt?.startsWith("{") == true -> "differ"
-        // Another AI has read notes and words. What was copied from a written paper has only the person to check it.
-        kind != Kind.MCQ -> if (status == Status.VERIFIED) "time".takeIf { changes } else if (kind == Kind.WRITTEN) "written" else "problem"
+        // Nobody but the person can compare fresh news with its source.
+        source == News.WEB -> "news"
+        kind == Kind.WRITTEN -> when {
+            source == null && options.isEmpty() -> if (silent) "open" else "written"
+            status != Status.VERIFIED -> if (source == "ai") "problem" else "written"
+            doubt == Misread.NOT_COMPARED -> "unread"
+            doubt != null && unpack(doubt).any { !known(it) } -> "word"
+            else -> "time".takeIf { changes }
+        }
+        // Another AI has read notes and words.
+        kind != Kind.MCQ -> if (status == Status.VERIFIED) "time".takeIf { changes } else "problem"
         status == Status.NEEDS_REVIEW -> "differ"
         status == Status.NO_CORRECT_OPTION || answer == null -> "none"
         doubt == Misread.NOT_COMPARED -> "unread"
@@ -126,8 +136,8 @@ class Desk(private val store: Store, private val files: Files, private val words
     // ---- deciding ----
 
     private class Before(val rows: List<Pair<Long, List<Any?>>>, val day: Long, val counted: Int, val bulk: Boolean)
-    private val KEEP = listOf("text", "options", "answer", "status", "note", "explanation", "source", "old_explanation", "subject", "topic", "doubt", "checked", "review", "reviewed", "place", "changes", "fresh", "mine")
-    private val NUMBERS = setOf("answer", "checked", "review", "reviewed", "changes", "fresh", "mine")
+    private val KEEP = listOf("text", "options", "answer", "status", "note", "explanation", "source", "old_explanation", "subject", "topic", "doubt", "checked", "review", "reviewed", "place", "changes", "fresh", "mine", "form", "marks")
+    private val NUMBERS = setOf("answer", "checked", "review", "reviewed", "changes", "fresh", "mine", "marks")
     private val undo = LinkedHashMap<Long, Before>()
     private var token = 0L
 
@@ -152,7 +162,7 @@ class Desk(private val store: Store, private val files: Files, private val words
             for ((id, row) in b.rows) db.run("UPDATE question SET ${KEEP.joinToString(",") { "$it = ?" }} WHERE id = ?", *row.toTypedArray(), id)
             log(-b.counted, b.bulk, b.day)
         }
-        b.rows.forEach { (id, _) -> store.question(id)?.takeIf { it.kind in Kind.QUESTIONS }?.let { store.finder.put(Stored(it.id, it.text, it.options)) } }
+        b.rows.forEach { (id, _) -> store.question(id)?.takeIf { it.kind in Kind.QUESTIONS }?.let { store.finder.put(Stored(it.id, it.text, it.options, it.kind == Kind.WRITTEN)) } }
         return b.rows.singleOrNull()?.first ?: 0
     }
 
@@ -177,7 +187,10 @@ class Desk(private val store: Store, private val files: Files, private val words
         val p = place(q, a); val changed = text != q.text || lines != q.options || explanation != q.explanation
         db.run("UPDATE question SET text = ?, options = ?, explanation = ?, source = ?, subject = ?, topic = ?, mine = ?, changes = ?, doubt = NULL, status = ?, note = ? WHERE id = ?",
             text, lines.packed(), explanation, if (explanation != q.explanation) "user" else q.source, p.subject, p.topic, if (p.mine) 1 else 0, p.changes?.let { if (it) 1 else 0 }, if (approve) Status.VERIFIED.name else q.status.name, if (changed) "You wrote this." else q.note, q.id)
-        if (q.kind == Kind.WRITTEN) store.finder.put(Stored(q.id, text, lines))
+        if (q.kind == Kind.WRITTEN) {
+            store.finder.put(Stored(q.id, text, lines, true))
+            db.run("UPDATE question SET form = ?, marks = ? WHERE id = ?", a["form"].text()?.takeIf { it in Written.FORMS } ?: q.form ?: Written.SHORT, if ("marks" in a) a["marks"].int()?.takeIf { it in 1..200 } else q.marks, q.id)
+        }
     }
 
     /** Saves what the person wrote. Their words always win and are never changed by an AI again. */

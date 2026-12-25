@@ -34,8 +34,8 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
     companion object {
         /** Approved questions with options and a right answer: the only ones for tests, pop-ups and the home screen. */
         const val USABLE = "q.review = 1 AND q.kind = 'mcq' AND q.answer IS NOT NULL AND q.status <> 'NO_CORRECT_OPTION'"
-        /** Everything that can be learned: also notes, words, and written questions that have an answer. */
-        const val LEARN = "($USABLE OR (q.review = 1 AND (q.kind IN ('note', 'word') OR (q.kind = 'written' AND q.explanation IS NOT NULL))))"
+        /** Everything that can be learned in between: also notes, words, and written questions with a short answer. The long ones need paper and time. */
+        const val LEARN = "($USABLE OR (q.review = 1 AND (q.kind IN ('note', 'word') OR (q.kind = 'written' AND q.explanation IS NOT NULL AND COALESCE(q.form, 'short') = 'short'))))"
         /** Missed before and not known well yet, or put to rest. A question leaves the list of mistakes when it is remembered for three weeks. */
         const val MISSED = "(c.hold = 1 OR ((c.lapses > 0 OR c.stability < 2) AND c.stability < 21))"
         const val AWAY = 3
@@ -212,12 +212,12 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
     class Outcome(val days: Int, val mode: String, val answerId: Long, val stubborn: Boolean)
 
     /**
-     * Records an answer. For notes, words and written questions [chosen] is 1 when the person knew it, else 0. [feel]: "guess" counts like a wrong answer, "easy" gives a longer pause.
+     * Records an answer. For notes and words [chosen] is 1 when the person knew it, else 0; for written questions it may also be how many percent of the points were there. [feel]: "guess" counts like a wrong answer, "easy" gives a longer pause.
      * [mode]: session, again (repeated in the same session), popup, test or model.
      */
     fun answer(id: Long, chosen: Int?, feel: String?, ms: Long, mode: String): Outcome = db.together {
         val q = store.question(id) ?: throw Refused("This question no longer exists.")
-        val right = chosen != null && if (q.kind == Kind.MCQ) chosen == q.answer else chosen == 1
+        val right = chosen != null && when (q.kind) { Kind.MCQ -> chosen == q.answer; Kind.WRITTEN -> Written.known(chosen); else -> chosen == 1 }
         val grade = when { !right || feel == "guess" -> Fsrs.AGAIN; feel == "easy" -> Fsrs.EASY; else -> Fsrs.GOOD }
         val t = today(); val c = card(id)
         val kind = when (mode) { "session" -> if (c == null) "learn" else "review"; else -> mode }
@@ -269,6 +269,14 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
         return store.question(pick)
     }
 
+    // ---- written questions ----
+
+    /** The next ones to practise on paper: what is due, then those with an answer that were never done, then what was done longest ago. [again]: also what was done today, if there is nothing else. */
+    fun written(form: String?, n: Int, not: Long? = null, again: Boolean = false): List<Long> = if (n <= 0) emptyList() else today().let { t ->
+        db.query("SELECT q.id FROM question q LEFT JOIN card c ON c.question_id = q.id WHERE ${Written.WHERE}" + (form?.takeIf { it in Written.FORMS }?.let { " AND COALESCE(q.form, 'short') = '$it'" } ?: "") +
+            " AND COALESCE(c.hold, 0) = 0 AND q.id <> ${not ?: 0}" + (if (again) "" else " AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t)") + " ORDER BY q.id IN (SELECT question_id FROM answer WHERE day = $t), CASE WHEN c.due <= $t THEN 0 WHEN c.question_id IS NOT NULL THEN 2 WHEN q.explanation IS NOT NULL THEN 1 ELSE 3 END, COALESCE(c.last, 0), RANDOM() LIMIT ${n.coerceAtMost(40)}") { it.long(0) }
+    }
+
     // ---- lists to read ----
 
     /** [day]: when it was last answered. [missed]: at least one wrong answer or guess in these days. */
@@ -282,7 +290,19 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
         return rows.mapNotNull { (id, day, bad) -> all[id]?.let { Seen(it, day, bad) } }
     }
 
-    fun weekCount() = db.count("SELECT COUNT(DISTINCT question_id) FROM answer WHERE day > ${today() - WEEK} AND $COUNTED")
+    /** What is read aloud: week and mistakes with the missed ones first, a topic with its notes first, all notes or words, or what is due today. */
+    fun toHear(kind: String, subject: String?, topic: String?): List<Question> {
+        val t = today()
+        return when (kind) {
+            "week" -> week().sortedByDescending { it.missed }.map { it.question }
+            "mistakes" -> store.questions(", card c WHERE c.question_id = q.id AND $LEARN AND c.hold = 0 AND $MISSED ORDER BY c.lapses DESC, c.last DESC LIMIT 300")
+            "topic" -> store.questions("WHERE $LEARN AND q.subject = ? AND COALESCE(q.topic, '') = ? ORDER BY q.kind = 'mcq', (SELECT COUNT(DISTINCT s.exam_id) FROM seen s WHERE s.question_id = q.id) DESC, q.id LIMIT 300", subject.orEmpty(), topic.orEmpty())
+            in Kind.ALL -> store.questions("WHERE $LEARN AND q.kind = ? ORDER BY COALESCE(q.reviewed, q.created) DESC, q.id LIMIT 300", kind)
+            else -> store.questions(", card c WHERE c.question_id = q.id AND $LEARN AND c.hold = 0 AND c.due <= $t AND c.last < $t ORDER BY c.due, q.id LIMIT 300")
+        }
+    }
+
+    fun weekCount() = db.count("SELECT COUNT(DISTINCT a.question_id) FROM answer a JOIN question q ON q.id = a.question_id WHERE a.day > ${today() - WEEK} AND $COUNTED AND $LEARN")
     fun mistakes() = db.count("SELECT COUNT(*) FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND $MISSED AND $LEARN")
 
     fun hold(id: Long, on: Boolean) = db.run("UPDATE card SET hold = ? WHERE question_id = ?", if (on) 1 else 0, id)

@@ -9,6 +9,9 @@ import { add, pdf, take, preparing } from './add.js';
 import { standIn } from './work.js';
 import { bank, folder, question } from './bank.js';
 import { subject, topic, week, mistakes } from './topic.js';
+import { written, write, paper } from './write.js';
+import { news } from './news.js';
+import { listen } from './listen.js';
 import { progress } from './progress.js';
 import { settings } from './settings.js';
 import { features } from './features.js';
@@ -16,9 +19,9 @@ import { features } from './features.js';
 const screen = document.getElementById('screen'), tabs = document.getElementById('tabs');
 const ICON = { today: 'M5 4h14v16H5zM8.5 9h7M8.5 13h7M8.5 17h4', review: 'M4 12.5l5 5L20 6.5', add: 'M12 5v14M5 12h14', bank: 'M4 6h16M4 12h16M4 18h16', progress: 'M5 20V11M12 20V5M19 20v-6' };
 const TABS = { today: 'Today', review: 'Review', add: 'Add', bank: 'Questions', progress: 'Progress' };
-const SCREENS = { today, learn, daily, test, tests, review, add, pdf, bank, folder, subject, topic, week, mistakes, q: question, progress, settings, features, names };
-const TAB = { learn: 'today', daily: 'today', test: 'today', tests: 'today', settings: 'today', features: 'today', pdf: 'add', names: 'review', folder: 'bank', subject: 'bank', topic: 'bank', q: 'bank', week: 'today', mistakes: 'today' };
-let badge = 0, shown = 0;
+const SCREENS = { today, learn, daily, test, tests, review, add, pdf, bank, folder, subject, topic, week, mistakes, written, write, paper, news, listen, q: question, progress, settings, features, names };
+const TAB = { learn: 'today', daily: 'today', test: 'today', tests: 'today', settings: 'today', features: 'today', pdf: 'add', names: 'review', folder: 'bank', subject: 'bank', topic: 'bank', q: 'bank', week: 'today', mistakes: 'today', written: 'today', write: 'today', paper: 'today', listen: 'today', news: 'add' };
+let badge = 0, shown = 0, tab = 'today';
 
 function drawTabs(now) {
   tabs.replaceChildren(...Object.entries(TABS).map(([id, label]) => {
@@ -34,8 +37,8 @@ const here = () => (location.hash.slice(1) || 'today').split('/').map(decodeURIC
 /** keep: true stays at the same place of the page, a number goes to that place. */
 async function go(keep) {
   const [id, ...rest] = here(), mine = ++shown, name = SCREENS[id] ? id : 'today';
-  if (!['learn', 'daily', 'test'].includes(name)) document.body.classList.remove('focus');
-  const tab = TAB[name] ?? name;
+  if (!['learn', 'daily', 'test', 'write', 'paper'].includes(name)) document.body.classList.remove('focus');
+  tab = TAB[name] ?? name;
   drawTabs(tab);
   try {
     const parts = await SCREENS[name](go, ...rest);
@@ -43,11 +46,11 @@ async function go(keep) {
     const y = scrollY;
     screen.replaceChildren(...[parts].flat(9).filter(Boolean));
     scrollTo(0, keep === true ? y : +keep || 0);
-    count(tab);
+    count();
   } catch (e) { if (mine === shown) { document.body.classList.remove('focus'); screen.replaceChildren(h('h1', 'This screen could not open'), h('p', e.message), btn('Try again', () => go(), 'main')); } }
 }
-async function count(tab) { const n = await api('waiting'); if (n !== badge) { badge = n; drawTabs(tab); } }
-addEventListener('desk', e => { badge = e.detail; drawTabs('review'); });
+async function count() { const n = await api('waiting'); if (n !== badge) { badge = n; drawTabs(tab); } }
+addEventListener('desk', e => { badge = e.detail; drawTabs(tab); });
 // Going back shows a page where it was left, new pages begin at the top.
 const left = new Map();
 let returns = false;
@@ -78,7 +81,8 @@ window.phoneBack = () => {
   const [id, ...rest] = here();
   if (id === 'today') return false;
   if (id === 'learn') { leaveTo(homeOf(...rest)); return true; }
-  if (TABS[id] && !(id === 'add' && here()[1]) || ['daily', 'test', 'tests', 'week', 'mistakes'].includes(id) || id === 'settings' && !here()[1]) location.hash = 'today'; else if (id === 'settings') location.hash = here()[1] === 'aiupdate' ? 'settings/ai' : 'settings'; else if (id === 'pdf' || id === 'add') location.hash = 'add'; else history.back();
+  if (id === 'write' || id === 'paper') { const cross = document.querySelector('.roundtop button, .testtop button'); cross ? cross.click() : leaveTo('written'); return true; }
+  if (TABS[id] && !(id === 'add' && here()[1]) || ['daily', 'test', 'tests', 'week', 'mistakes', 'written'].includes(id) || id === 'settings' && !here()[1]) location.hash = 'today'; else if (id === 'settings') location.hash = here()[1] === 'aiupdate' ? 'settings/ai' : 'settings'; else if (id === 'pdf' || id === 'add') location.hash = 'add'; else history.back();
   return true;
 };
 addEventListener('unhandledrejection', e => say(e.reason?.message ?? 'Something went wrong'));

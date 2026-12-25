@@ -24,7 +24,7 @@ data class Question(
     val id: Long, val kind: String, val text: String, val options: List<String>, val answer: Int?, val printed: PrintedKey, val status: Status,
     val note: String?, val explanation: String?, val source: String?, val old: String?, val subject: String?, val topic: String?,
     val picture: Boolean, val doubt: String?, val checked: Boolean, val similarTo: Long?, val pageId: Long?,
-    val review: Int, val place: String?, val more: String?, val changes: Boolean?, val fresh: Long?, val mine: Boolean, val made: Boolean
+    val review: Int, val place: String?, val more: String?, val changes: Boolean?, val fresh: Long?, val mine: Boolean, val made: Boolean, val form: String? = null, val marks: Int? = null
 )
 
 data class Exam(val id: Long, val heading: ExamHeading, val named: Boolean)
@@ -55,7 +55,7 @@ class Store(val db: Db, val now: () -> Instant) {
     @Volatile var finder: Finder = load()
         private set
 
-    private fun load() = Finder().also { f -> db.query("SELECT id, text, options FROM question WHERE kind IN ('mcq', 'written')") { Stored(it.long(0), it.text(1)!!, unpack(it.text(2))) }.forEach(f::put) }
+    private fun load() = Finder().also { f -> db.query("SELECT id, text, options, kind FROM question WHERE kind IN ('mcq', 'written')") { Stored(it.long(0), it.text(1)!!, unpack(it.text(2)), it.text(3) == Kind.WRITTEN) }.forEach(f::put) }
 
     /** Call after stored questions were replaced. */
     fun refresh() { finder = load(); lastId = 0 }
@@ -74,12 +74,12 @@ class Store(val db: Db, val now: () -> Instant) {
         const val APPROVED = 1
         const val REJECTED = 2
         private const val PAGE = "SELECT id, batch_id, file_id, no, part, mode, text, whole, images, state, next, limits FROM page"
-        private const val QUESTION = "SELECT q.id, q.kind, q.text, q.options, q.answer, q.printed, q.status, q.note, q.explanation, q.source, q.old_explanation, q.subject, q.topic, q.picture, q.doubt, q.checked, q.similar_to, q.page_id, q.review, q.place, q.more, q.changes, q.fresh, q.mine, q.made FROM question q"
+        private const val QUESTION = "SELECT q.id, q.kind, q.text, q.options, q.answer, q.printed, q.status, q.note, q.explanation, q.source, q.old_explanation, q.subject, q.topic, q.picture, q.doubt, q.checked, q.similar_to, q.page_id, q.review, q.place, q.more, q.changes, q.fresh, q.mine, q.made, q.form, q.marks FROM question q"
         private fun page(r: Row) = Page(r.long(0), r.long(1), r.long(2), r.int(3), r.int(4), r.text(5)!!, r.text(6)!!, r.int(7) == 1, r.int(8), r.text(9)!!, r.text(10), r.int(11) == 1)
         private fun question(r: Row) = Question(
             r.long(0), r.text(1)!!, r.text(2)!!, unpack(r.text(3)), r.intOrNull(4), unpackKey(r.text(5)), Status.valueOf(r.text(6)!!), r.text(7), r.text(8), r.text(9), r.text(10),
             r.text(11), r.text(12), r.int(13) == 1, r.text(14), r.int(15) == 1, if (r.isNull(16)) null else r.long(16), if (r.isNull(17)) null else r.long(17), r.int(18), r.text(19), r.text(20),
-            r.intOrNull(21)?.let { it == 1 }, if (r.isNull(22)) null else r.long(22), r.int(23) == 1, r.int(24) == 1
+            r.intOrNull(21)?.let { it == 1 }, if (r.isNull(22)) null else r.long(22), r.int(23) == 1, r.int(24) == 1, r.text(25), r.intOrNull(26)
         )
     }
 
@@ -124,7 +124,7 @@ class Store(val db: Db, val now: () -> Instant) {
     fun add(q: ReadQuestion, page: Page, doubt: String?, unsure: String?, exam: Long? = null): Added = db.together {
         val options = if (q.written) q.points else q.options
         val complete = q.written || Answers.isComplete(q.question, options)
-        val twin = sameSpot(q, page) ?: finder.find(q.question, options)
+        val twin = sameSpot(q, page) ?: finder.find(q.question, options, q.written)
         val match = twin?.second
         if (twin != null && (match == QuestionMatch.SAME)) {
             val old = question(twin.first.id)!!
@@ -134,7 +134,7 @@ class Store(val db: Db, val now: () -> Instant) {
             val newWhy = !q.made && old.source != "printed" && old.source != "user" && q.explanation != null
             if (betterText) {
                 db.run("UPDATE question SET text = ?, options = ?, status = ?, checked = 0 WHERE id = ?", q.question, options.packed(), Status.NEEDS_REVIEW.name, old.id)
-                finder.put(Stored(old.id, q.question, options))
+                finder.put(Stored(old.id, q.question, options, q.written))
             }
             if (newKey) db.run("UPDATE question SET printed = ?, answer = ?, checked = 0 WHERE id = ?", q.key.packed(), (q.key as? PrintedKey.Option)?.index, old.id)
             if (newWhy) db.run("UPDATE question SET explanation = ?, source = 'printed', checked = 0 WHERE id = ?", q.explanation, old.id)
@@ -147,7 +147,8 @@ class Store(val db: Db, val now: () -> Instant) {
         // A copied written question has nothing to check yet. One that an AI made is looked at by another AI.
         val done = !complete || (q.written && !q.made)
         val id = keep(if (q.written) Kind.WRITTEN else Kind.MCQ, q.question, options, page, (q.key as? PrintedKey.Option)?.index?.takeIf { it < options.size && !q.written }, q.key.packed(), status, note, q.explanation, if (q.made) "ai" else "printed", q.needsPicture, unsure ?: doubt, done, if (match == QuestionMatch.RELATED) twin.first.id else null, q.made)
-        finder.put(Stored(id, q.question, options))
+        finder.put(Stored(id, q.question, options, q.written))
+        if (q.written) db.run("UPDATE question SET form = ?, marks = ? WHERE id = ?", q.form ?: Written.SHORT, q.marks, id)
         see(id, page.id, q.number, exam)
         Added.New(id)
     }
@@ -197,13 +198,25 @@ class Store(val db: Db, val now: () -> Instant) {
         id
     }
 
+    /** A question about the news, written by an AI that has searched the web. [note]: the address of its source. Our own AIs do not know such facts, so they are not asked about it. */
+    fun fromWeb(text: String, options: List<String>, answer: Int, explanation: String, note: String, subject: String, topic: String?, page: Long): Long {
+        val id = freshId()
+        db.run("INSERT INTO question(id, kind, text, options, answer, printed, status, note, explanation, source, subject, topic, checked, page_id, created, review, changes, mine, made) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,0,1,1,1)",
+            id, Kind.MCQ, text, options.packed(), answer, answer.toString(), Status.VERIFIED.name, note, explanation, News.WEB, subject, topic, page, time)
+        db.run("INSERT INTO seen(question_id, page_id) VALUES(?, ?)", id, page)
+        finder.put(Stored(id, text, options))
+        return id
+    }
+
     /** The same number on a neighbouring page of the same file is the same question, cut by a page break. The pages may have been read on different days. */
     private fun sameSpot(q: ReadQuestion, page: Page): Pair<Stored, QuestionMatch>? {
         if (q.number == null) return null
         val near = db.query(
-            "SELECT q.id, q.text, q.options FROM seen s JOIN question q ON q.id = s.question_id JOIN page p ON p.id = s.page_id WHERE p.file_id = ? AND s.number = ? AND p.no BETWEEN ${page.no - 1} AND ${page.no + 1}",
-            page.file, q.number
-        ) { Stored(it.long(0), it.text(1)!!, unpack(it.text(2))) }
+            // The parts of a written question stand on one page under one number.
+            "SELECT q.id, q.text, q.options FROM seen s JOIN question q ON q.id = s.question_id JOIN page p ON p.id = s.page_id WHERE p.file_id = ? AND s.number = ? AND p.no BETWEEN ${page.no - 1} AND ${page.no + 1} AND q.kind = ?" + if (q.written) " AND p.id <> ${page.id}" else "",
+            page.file, q.number, if (q.written) Kind.WRITTEN else Kind.MCQ
+        ) { Stored(it.long(0), it.text(1)!!, unpack(it.text(2)), q.written) }
+        if (q.written) return near.firstOrNull { Repeats.sameWritten(it.text, q.question) == QuestionMatch.SAME }?.let { it to QuestionMatch.SAME }
         val g = BanglaText.grams(q.question, 3)
         return near.firstOrNull { Repeats.similarity(BanglaText.grams(it.text, 3), g) >= 0.8 }?.let { it to QuestionMatch.SAME }
     }

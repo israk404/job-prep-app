@@ -49,6 +49,16 @@ object Repeats {
         }
     }
 
+    /** Written questions have no options to compare, and the parts of one question share their beginning. So nearly all of it has to agree, and its end as well. */
+    fun sameWritten(q1: String, q2: String): QuestionMatch {
+        val a = BanglaText.grams(q1, 3); val b = BanglaText.grams(q2, 3)
+        if (a.isEmpty() || b.isEmpty()) return QuestionMatch.DIFFERENT
+        val both = a.count { it in b }; val alike = both.toDouble() / (a.size + b.size - both)
+        val same = alike >= 0.85 && BanglaText.numbers(q1).sorted() == BanglaText.numbers(q2).sorted() && BanglaText.hasNegation(q1) == BanglaText.hasNegation(q2) &&
+            similarity(BanglaText.grams(q1.trim().takeLast(40), 3), BanglaText.grams(q2.trim().takeLast(40), 3)) >= 0.7
+        return if (same) QuestionMatch.SAME else if (alike >= 0.45) QuestionMatch.RELATED else QuestionMatch.DIFFERENT
+    }
+
     /** SAME only when wording, numbers, "not" and options all agree. Lookalikes stay separate. */
     fun compare(q1: String, o1: List<String>, q2: String, o2: List<String>): QuestionMatch {
         val a = BanglaText.grams(q1, 3)

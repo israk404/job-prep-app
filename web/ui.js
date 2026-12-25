@@ -1,5 +1,5 @@
 // Small helpers shared by all screens.
-import { api, device } from './phone.js';
+import { api, device, onPhone } from './phone.js';
 
 export const LETTERS = 'কখগঘঙচছজ';
 export const STATE = { VERIFIED: 'Verified', AI_ANSWER: 'AI answer', NEEDS_REVIEW: 'AIs differ', INCOMPLETE: 'Part missing', NO_CORRECT_OPTION: 'No right option', WAITING: 'Not checked yet' };
@@ -40,6 +40,9 @@ export function leaveTo(home) {
   const n = window.navigation, before = n?.entries?.()[n.currentEntry.index - 1]?.url;
   if (before && decodeURIComponent(new URL(before).hash.slice(1)) === decodeURIComponent(home)) history.back(); else location.replace('#' + home);
 }
+
+/** Back to wherever the person came from. */
+export const goBack = home => { if (window.navigation?.canGoBack ?? history.length > 1) history.back(); else location.replace('#' + home); };
 
 /** Runs something from a button: no double taps, and problems are shown. */
 export const act = (work, after) => async ev => { const b = ev?.currentTarget; if (b?.disabled) return; if (b) b.disabled = true; try { await work(ev); await after?.(); } catch (e) { say(e.message); } finally { if (b) b.disabled = false; } };
@@ -96,6 +99,11 @@ export function cutting(q, what = 'q') {
   }));
 }
 
+/** The name of the web page a fact comes from, such as bbc.com. */
+export const hostOf = q => { try { return new URL(q.link).hostname.replace(/^www\./, ''); } catch { return 'the source'; } };
+/** Opens the web page a fact comes from. */
+export const sourceButton = (q, label = 'Open the source') => q.link && btn(label, act(async () => { if (onPhone) await device('open', { url: q.link }); else window.open(q.link, '_blank', 'noopener'); }));
+
 /** Which company an AI comes from, by its model's name. */
 export const maker = m => /gemini|google|gemma/i.test(m) ? 'Gemini' : /gpt|openai/i.test(m) ? 'GPT' : /claude|anthropic/i.test(m) ? 'Claude' : m.split('/').pop();
 export const list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
@@ -109,6 +117,7 @@ export const letters = (options, right) => h('ul.opts' + (longOptions(options) ?
 export const stateOf = q => q.checked || q.kind === 'written' ? q.status : 'WAITING';
 
 export const KIND = { mcq: 'MCQ', written: 'Written question', note: 'Note', word: 'Word' };
+export const FORM = { short: 'Short answer', sum: 'Calculation', translate: 'Translation', long: 'Long answer' };
 export const PARTS = ['Meaning', 'Same meaning', 'Opposite', 'Example'];
 /** The line of a note as pieces: [text, hidden]. */
 export const pieces = line => line.split(/(\[\[.+?\]\])/).filter(Boolean).map(x => x.startsWith('[[') && x.endsWith(']]') ? [x.slice(2, -2), true] : [x, false]);
@@ -130,7 +139,7 @@ export function differences(text, other) {
 
 // ---- the work in the background, shown on several screens ----
 
-const NAME = { 'Reading pages': 'pages', 'Getting pages ready': 'pages', 'Reading pictures again': 'questions', 'Checking answers': 'questions', 'Checking notes and words': 'cards', 'Sorting by subject': 'questions', 'Sorting by topic': 'questions' };
+const NAME = { 'Reading pages': 'pages', 'Getting pages ready': 'pages', 'Reading pictures again': 'questions', 'Checking answers': 'questions', 'Checking notes and words': 'cards', 'Writing answers': 'questions', 'Sorting by subject': 'questions', 'Sorting by topic': 'questions' };
 /** What still waits, in one line. */
 const open = j => [j.phone + j.queued > 0 && `${count(j.phone + j.queued, 'page')} to read`, j.looks && `${count(j.looks, 'picture')} to read again`, j.unchecked && `${count(j.unchecked, 'answer')} to check`, j.unsorted && `${count(j.unsorted, 'question')} without a subject`].filter(Boolean).join(', ');
 const waits = j => j.phone || j.queued || j.unchecked || j.looks || j.unsorted;

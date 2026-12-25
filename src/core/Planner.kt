@@ -75,17 +75,19 @@ class Planner(private val store: Store, private val ai: Ai) {
     /** Of older pages only about a third of one column was read by the phone, so the count is scaled up. */
     private fun guess(p: Page): Int = if (p.whole) questionsIn(p) else Math.round(numbered.findAll(p.text).count() * maxOf(1, p.images) / 0.37).toInt().coerceIn(1, 25)
 
-    /** Dollars for reading [questions] from pages with [images] pictures, or from [letters] of text, and checking them. [make]: a better AI writes them. */
-    fun cost(questions: Int, images: Int, letters: Int, make: Boolean = false): Double {
+    /** Dollars for reading [questions] from pages with [images] pictures, or from [letters] of text, and checking them. [make]: a better AI writes them. [write]: they are written questions, which need model answers. */
+    fun cost(questions: Int, images: Int, letters: Int, make: Boolean = false, write: Boolean = false): Double {
         fun price(r: Role) = ai.model(if (make && r == Role.READ && ai.model(Role.JUDGE) != null) Role.JUDGE else r)?.let(ai::price)
         val solve = price(Role.FIRST); val pictures = images * 1120L + 900
+        if (write) return (price(Role.READ)?.cost(if (images == 0) letters / 2 + 800L else pictures, questions * 90L) ?: 0.0) +
+            ((price(Role.JUDGE) ?: solve)?.cost(questions * 200L, questions * 420L) ?: 0.0) + ((price(Role.SECOND) ?: solve)?.cost(questions * 450L, questions * 40L) ?: 0.0)
         return (price(Role.READ)?.cost(if (images == 0) letters / 2 + 800L else pictures, questions * 130L) ?: 0.0) + (price(Role.LOOK)?.cost(pictures, questions * 20L)?.takeIf { images > 0 } ?: 0.0) +
             (solve?.cost(questions * 150L, questions * 60L) ?: 0.0) * 2 + (price(Role.SECOND)?.cost(questions * 90L, questions * 50L) ?: 0.0)
     }
 
     private fun about() = ai.model(Role.READ)?.let(ai::price)
 
-    fun estimate(questions: Int, images: Int, letters: Int, make: Boolean) = buildJsonObject { put("cost", cost(questions, images, letters, make)); put("free", about()?.input == 0.0); put("hasKey", about() != null); put("spent", ai.spentThisMonth()); put("limit", ai.monthlyLimit()) }
+    fun estimate(questions: Int, images: Int, letters: Int, make: Boolean, write: Boolean) = buildJsonObject { put("cost", cost(questions, images, letters, make, write)); put("free", about()?.input == 0.0); put("hasKey", about() != null); put("spent", ai.spentThisMonth()); put("limit", ai.monthlyLimit()) }
 
     /** The pages that were left out for now, and why. */
     fun plan(title: (ExamHeading) -> String): JsonElement {

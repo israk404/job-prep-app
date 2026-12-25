@@ -5,9 +5,9 @@ import { btn, act, ask, plain, LETTERS } from './ui.js';
 
 export const APPS = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', other: 'Another app' };
 const LINK = { chatgpt: 'https://chatgpt.com/?q=', claude: 'https://claude.ai/new?q=', gemini: 'https://gemini.google.com/app', other: 'https://chatgpt.com/?q=' };
-let app = null, told = false;
+let app = null, told = false, marked = false;
 export const useApp = a => { app = a || 'chatgpt'; };
-export async function readyApp() { if (!app) { const s = await api('settings'); useApp(s.own['ask.app']); told = s.own['ask.told'] === '1'; } return app; }
+export async function readyApp() { if (!app) { const s = await api('settings'); useApp(s.own['ask.app']); told = s.own['ask.told'] === '1'; marked = s.own['mark.told'] === '1'; } return app; }
 
 /** The answer this app has stored is left out on purpose, so the other AI works it out by itself. */
 const words = q => `This is a multiple-choice question from a Bangladesh government job exam.${q.picture ? ' Its drawing is in the picture.' : ''} Work out the right answer yourself.
@@ -34,6 +34,31 @@ const lesson = t => `I prepare for government job exams in Bangladesh, such as B
 4. Five typical MCQs with their answers at the end.${t.missed.length ? `\n\nI got these wrong, so explain them well:\n${t.missed.map(x => '- ' + x).join('\n')}` : ''}
 
 Answer in Bangla${t.subject === 'english' ? ', with the examples in English' : ''}.`;
+
+/** The person's handwriting goes to the other AI as a photo that is taken there. */
+const marking = q => `I answered this question of a written exam for a government job in Bangladesh by hand. I send you a photo of my answer${q.form === 'long' ? ', maybe of several pages' : ''}. If there is no photo yet, ask me for it.
+
+The question (${q.marks} marks):
+${q.text}
+${q.options.filter(Boolean).length ? `\nWhat a full answer should have:\n${q.options.filter(Boolean).map(x => '- ' + x).join('\n')}\n` : ''}${q.explanation ? `\nA model answer, only to compare. Mine may be right in other words:\n${q.explanation}\n` : ''}
+Read my handwriting and mark it as a strict examiner would:
+1. The marks out of ${q.marks}, and why.
+2. What is good, and what is missing or wrong.
+3. Every mistake in spelling, grammar or calculation, with its correction.
+4. How to win more marks next time, with two or three of my sentences written better.
+If you cannot read a word, ask me and do not guess. Answer in Bangla${/[a-z]{4}/i.test(q.text) && !/[\u0980-\u09ff]/.test(q.text) ? ', and correct my English in English' : ''}.`;
+
+export function markButton(q) {
+  const name = app === 'other' ? 'another AI' : APPS[app] ?? 'ChatGPT';
+  return btn(`Let ${name} mark it`, act(async () => {
+    if (!marked) {
+      const go = await ask(`${name.replace(/^./, c => c.toUpperCase())} marks your handwriting`, 'It opens with the question and the points. There, take a photo of your answer and send both together. The text is also copied: if the box is empty, hold it and paste.', [['Open', 'yes', 'main'], ['Cancel', '']]);
+      if (go !== 'yes') return;
+      marked = true; await api('set', { name: 'mark.told', value: '1' });
+    }
+    await handOver(app, marking(q));
+  }));
+}
 
 export const lessonButton = t => btn(app === 'other' ? 'Let another AI teach me this topic' : `Let ${APPS[app] ?? 'ChatGPT'} teach me this topic`, act(() => handOver(app, lesson(t))));
 
