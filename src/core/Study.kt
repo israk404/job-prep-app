@@ -277,15 +277,18 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
             " AND COALESCE(c.hold, 0) = 0 AND q.id <> ${not ?: 0}" + (if (again) "" else " AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t)") + " ORDER BY q.id IN (SELECT question_id FROM answer WHERE day = $t), CASE WHEN c.due <= $t THEN 0 WHEN c.question_id IS NOT NULL THEN 2 WHEN q.explanation IS NOT NULL THEN 1 ELSE 3 END, COALESCE(c.last, 0), RANDOM() LIMIT ${n.coerceAtMost(40)}") { it.long(0) }
     }
 
+    /** How many percent of the points were there the last time a written question was done. */
+    fun lastTime(id: Long): Int? = db.one("SELECT chosen FROM answer WHERE question_id = ? AND mode <> 'again' ORDER BY id DESC LIMIT 1", id) { it.intOrNull(0) }?.let { if (it == 1) 100 else it }
+
     // ---- lists to read ----
 
     /** [day]: when it was last answered. [missed]: at least one wrong answer or guess in these days. */
     class Seen(val question: Question, val day: Long, val missed: Boolean)
 
-    /** What the last seven days brought, the newest first. */
+    /** What the last seven days brought, the newest first. CROSS JOIN makes the database begin with the few answers and not with all questions. */
     fun week(): List<Seen> {
         val t = today()
-        val rows = db.query("SELECT a.question_id, MAX(a.day), MAX(a.grade = 1) FROM answer a JOIN question q ON q.id = a.question_id WHERE a.day > ${t - WEEK} AND $COUNTED AND $LEARN GROUP BY a.question_id ORDER BY 2 DESC, MAX(a.id) DESC LIMIT 1500") { Triple(it.long(0), it.long(1), it.int(2) == 1) }
+        val rows = db.query("SELECT a.question_id, MAX(a.day), MAX(a.grade = 1) FROM answer a CROSS JOIN question q ON q.id = a.question_id WHERE a.day > ${t - WEEK} AND $COUNTED AND $LEARN GROUP BY a.question_id ORDER BY 2 DESC, MAX(a.id) DESC LIMIT 1500") { Triple(it.long(0), it.long(1), it.int(2) == 1) }
         val all = HashMap<Long, Question>(); rows.map { it.first }.chunked(400).forEach { ids -> store.questions("WHERE q.id IN (${ids.joinToString(",")})").forEach { all[it.id] = it } }
         return rows.mapNotNull { (id, day, bad) -> all[id]?.let { Seen(it, day, bad) } }
     }
@@ -302,7 +305,7 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
         }
     }
 
-    fun weekCount() = db.count("SELECT COUNT(DISTINCT a.question_id) FROM answer a JOIN question q ON q.id = a.question_id WHERE a.day > ${today() - WEEK} AND $COUNTED AND $LEARN")
+    fun weekCount() = db.count("SELECT COUNT(DISTINCT a.question_id) FROM answer a CROSS JOIN question q ON q.id = a.question_id WHERE a.day > ${today() - WEEK} AND $COUNTED AND $LEARN")
     fun mistakes() = db.count("SELECT COUNT(*) FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND $MISSED AND $LEARN")
 
     fun hold(id: Long, on: Boolean) = db.run("UPDATE card SET hold = ? WHERE question_id = ?", if (on) 1 else 0, id)

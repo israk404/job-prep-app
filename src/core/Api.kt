@@ -349,7 +349,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
 
     private fun brief(q: Question, exam: Long? = null) = buildJsonObject {
         put("id", q.id); put("kind", q.kind); put("text", q.text); putJsonArray("options") { q.options.forEach { add(it) } }; put("answer", q.answer); put("status", q.status.name); put("checked", q.checked); put("review", q.review); put("made", q.made)
-        if (q.kind == Kind.WRITTEN) { put("form", Written.form(q)); put("marks", Written.marks(q)); put("printedMarks", q.marks); put("minutes", Written.minutes(q)); put("percent", lastTime(q.id)); put("answered", q.explanation != null) }
+        if (q.kind == Kind.WRITTEN) { put("form", Written.form(q)); put("marks", Written.marks(q)); put("printedMarks", q.marks); put("minutes", Written.minutes(q)); put("percent", study.lastTime(q.id)); put("answered", q.explanation != null) }
         if (exam != null) put("number", db.one("SELECT number FROM seen WHERE question_id = ? AND exam_id = ? LIMIT 1", q.id, exam) { it.intOrNull(0) })
     }
 
@@ -419,9 +419,6 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
 
     /** Approved written questions without an answer, or only the one with this number. */
     private fun bare(id: Long? = null) = db.query("SELECT q.id FROM question q WHERE ${Written.WHERE} AND q.explanation IS NULL AND q.options = '[]'" + if (id != null) " AND q.id = $id" else "") { it.long(0) }
-
-    /** How many percent of the points were there the last time. */
-    private fun lastTime(id: Long): Int? = db.one("SELECT chosen FROM answer WHERE question_id = ? AND mode <> 'again' ORDER BY id DESC LIMIT 1", id) { it.intOrNull(0) }?.let { if (it == 1) 100 else it }
 
     private fun written() = buildJsonObject {
         val t = study.today()

@@ -90,7 +90,7 @@ class Topics(private val store: Store, private val study: Study, private val add
             }
             // Questions to be answered on paper have their own place on the page.
             putJsonArray(Kind.WRITTEN) {
-                store.questions("WHERE ${Written.WHERE} AND q.subject = ? AND COALESCE(q.topic, '') = ? ORDER BY COALESCE(q.reviewed, q.created), q.id LIMIT 100", s.code, topic).forEach { q -> addJsonObject { put("id", q.id); put("text", q.text); put("form", Written.form(q)); put("marks", Written.marks(q)); put("answered", q.explanation != null) } }
+                store.questions("WHERE ${Written.WHERE} AND q.subject = ? AND COALESCE(q.topic, '') = ? ORDER BY COALESCE(q.reviewed, q.created), q.id LIMIT 100", s.code, topic).forEach { q -> addJsonObject { put("id", q.id); put("text", q.text); put("form", Written.form(q)); put("marks", Written.marks(q)); put("answered", q.explanation != null); put("percent", study.lastTime(q.id)) } }
             }
             // Facts that stand in no note yet.
             put("loose", if (topic.isEmpty() || s.code in NO_FACTS || s.code == Subjects.OTHER) 0 else adding.loose(s.code, topic).size)
