@@ -22,9 +22,10 @@ class Papers(private val store: Store, private val files: Files) {
         db.query("SELECT no, state FROM leaf WHERE file_id = ?", id) { it.int(0) to it.int(1) }.forEach { (no, s) -> if (no in 1..pages) out[no - 1] = if (s == EMPTY) 'e' else 'o' }
         val order = "dfqw"    // when a page has two parts, the one with more left to do decides
         db.query("SELECT no, state FROM page WHERE file_id = ?", id) { it.int(0) to it.text(1)!! }.forEach { (no, s) ->
-            val m = when (s) { "wait" -> 'w'; "queue" -> 'q'; "fail" -> 'f'; else -> 'd' }
+            val m = when (s) { "wait" -> 'w'; "queue", "new" -> 'q'; "fail" -> 'f'; else -> 'd' }
             if (no in 1..pages && order.indexOf(m) > order.indexOf(out[no - 1])) out[no - 1] = m
         }
+        db.query("SELECT no, problem IS NULL FROM todo WHERE file_id = ?", id) { it.int(0) to it.int(1) }.forEach { (no, open) -> if (no in 1..pages) out[no - 1] = if (open == 1) 'q' else 'f' }
         return out
     }
 
@@ -38,6 +39,10 @@ class Papers(private val store: Store, private val files: Files) {
         // How many questions a page usually holds: in this file, else in everything read so far.
         fun perPage(where: String) = db.one("SELECT COUNT(*) * 1.0 / COUNT(DISTINCT p.file_id || '-' || p.no), COUNT(DISTINCT p.id) FROM page p JOIN seen s ON s.page_id = p.id WHERE p.state = 'done' AND $where") { if (it.int(1) >= 3) it.real(0) else null }
         put("perPage", perPage("p.file_id = ${p.id}"))
+        // What the person chose for the last pages of this file is a good start for the next ones.
+        db.one("SELECT MAX(b) FROM (SELECT MAX(batch_id) AS b FROM page WHERE file_id = ${p.id} UNION SELECT MAX(batch_id) FROM todo WHERE file_id = ${p.id})") { if (it.isNull(0)) null else it.long(0) }?.let(store::batch)?.let { b ->
+            putJsonObject("last") { putJsonArray("makes") { b.makes.forEach { add(it) } }; put("way", b.way); b.exam?.let { e -> putJsonObject("exam") { put("name", listOfNotNull(e.name, e.post).joinToString(", ")); put("year", e.year) } }; put("single", b.single); put("wish", b.wish) }
+        }
     }
 
     /** Finds a PDF by its content, or notes a new one. */
@@ -50,14 +55,16 @@ class Papers(private val store: Store, private val files: Files) {
 
     fun info(id: Long): JsonElement = papers("id = $id").firstOrNull()?.let(::show) ?: throw Refused("This PDF is no longer in the app.")
 
-    /** Takes the copy of a PDF in pieces. */
+    /** Takes the copy of a PDF or a photo in pieces. */
     fun keep(a: JsonObject): JsonElement {
         val id = a["id"].text()?.toLongOrNull() ?: throw Refused("Missing id."); val at = a["at"].text()?.toLongOrNull() ?: 0L
         val bytes = Base64.getDecoder().decode(a["data"].text() ?: throw Refused("Missing data."))
-        files.append(name(id), at, bytes)
+        val pdf = db.one("SELECT kind FROM file WHERE id = ?", id) { it.text(0) } == "pdf"
+        val to = if (pdf) name(id) else Prep.original(id)
+        files.append(to, at, bytes)
         if (a["last"].yes()) {
-            if (files.size(name(id)) != at + bytes.size) throw Refused("The copy of the PDF is not complete.")
-            db.run("UPDATE file SET kept = 1 WHERE id = ?", id)
+            if (files.size(to) != at + bytes.size) throw Refused("The copy of the file is not complete.")
+            if (pdf) db.run("UPDATE file SET kept = 1 WHERE id = ?", id)
         }
         return JsonNull
     }
@@ -78,7 +85,11 @@ class Papers(private val store: Store, private val files: Files) {
 
     fun tidy() = papers("kept = 1").filter { p -> marks(p.id, p.pages).none { it == '-' } }.forEach(::release)
 
-    private fun release(p: Paper) { files.delete(name(p.id)); db.run("UPDATE file SET kept = 0 WHERE id = ?", p.id) }
+    /** Throws the copy away, unless the phone still works with it. */
+    private fun release(p: Paper) {
+        if (db.count("SELECT COUNT(*) FROM todo WHERE file_id = ${p.id} AND problem IS NULL") > 0) return
+        files.delete(name(p.id)); db.run("UPDATE file SET kept = 0 WHERE id = ?", p.id)
+    }
 
     /** The person does not want the other pages. What was read from the PDF stays. */
     fun forget(id: Long) {
@@ -86,7 +97,7 @@ class Papers(private val store: Store, private val files: Files) {
         db.together {
             marks(id, p.pages).forEachIndexed { i, m -> if (m == '-') leaf(id, i + 1, LEFT_OUT) }
             release(p)
-            if (db.count("SELECT COUNT(*) FROM page WHERE file_id = $id") == 0) { db.run("DELETE FROM leaf WHERE file_id = ?", id); db.run("DELETE FROM file WHERE id = ?", id) }
+            if (db.count("SELECT COUNT(*) FROM page WHERE file_id = $id") + db.count("SELECT COUNT(*) FROM todo WHERE file_id = $id") == 0) { db.run("DELETE FROM leaf WHERE file_id = ?", id); db.run("DELETE FROM file WHERE id = ?", id) }
         }
     }
 

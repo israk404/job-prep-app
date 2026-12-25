@@ -9,7 +9,14 @@ object Repeats {
     const val SAME_PAGE = 0.30
     const val MAYBE_PAGE = 0.13
 
-    fun fingerprint(pageText: String): Set<Int> = BanglaText.grams(pageText, 4)
+    /** Sorted numbers instead of a set: thousands of pages are kept in memory this way. */
+    fun fingerprint(pageText: String): IntArray = BanglaText.grams(pageText, 4).toIntArray().also { it.sort() }
+
+    private fun shared(a: IntArray, b: IntArray): Int {
+        var i = 0; var j = 0; var n = 0
+        while (i < a.size && j < b.size) when { a[i] == b[j] -> { n++; i++; j++ }; a[i] < b[j] -> i++; else -> j++ }
+        return n
+    }
 
     fun similarity(a: Set<Int>, b: Set<Int>): Double {
         if (a.isEmpty() || b.isEmpty()) return 0.0
@@ -18,10 +25,10 @@ object Repeats {
     }
 
     /** Pages with little text look alike by chance, so for them nearly everything has to agree. */
-    fun pageScore(a: Set<Int>, b: Set<Int>): Double {
+    fun pageScore(a: IntArray, b: IntArray): Double {
         val small = minOf(a.size, b.size)
         if (small < 40) return 0.0
-        val s = similarity(a, b)
+        val s = shared(a, b).toDouble() / small
         return if (small >= 300 || (s >= 0.6 && maxOf(a.size, b.size) <= 2 * small)) s else 0.0
     }
 
@@ -30,7 +37,7 @@ object Repeats {
         BanglaText.grams(text + " " + options.joinToString(" "), 4).takeIf { it.size >= 12 }?.toIntArray()
 
     /** True when a stored question can be recognised in the rough offline reading of a page. */
-    fun isOnPage(question: IntArray, page: Set<Int>): Boolean = question.count { it in page } >= 0.5 * question.size
+    fun isOnPage(question: IntArray, page: IntArray): Boolean = question.count { page.binarySearch(it) >= 0 } >= 0.5 * question.size
 
     /** Weighs both signs: the page as a whole, and how many of its questions are stored already. */
     fun judge(pageScore: Double, known: Int, about: Int): PageMatch {

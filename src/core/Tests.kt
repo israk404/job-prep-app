@@ -2,6 +2,7 @@ package com.israk.jobprep.core
 
 import com.israk.jobprep.core.Reading.int
 import com.israk.jobprep.core.Reading.text
+import com.israk.jobprep.core.Reading.yes
 import kotlinx.serialization.json.*
 import kotlin.math.pow
 import kotlin.random.Random
@@ -11,11 +12,8 @@ class Tests(private val store: Store, private val study: Study, private val rand
     private val db = store.db
 
     companion object {
-        /** Questions per subject in a 200-question BCS paper, counted from the 50th BCS. */
-        val BCS = linkedMapOf("bangla" to 30, "english" to 30, "bangladesh" to 25, "world" to 25, "math" to 20, "mental" to 15, "computer" to 15, "science" to 15, "ethics" to 15, "geography" to 10)
-
         /** Splits [count] by the weights, never giving a subject more than it has. */
-        fun split(count: Int, weights: Map<String, Int>, have: Map<String, Int>): Map<String, Int> {
+        fun split(count: Int, weights: Map<String, Double>, have: Map<String, Int>): Map<String, Int> {
             val out = LinkedHashMap<String, Int>()
             weights.keys.forEach { out[it] = 0 }
             repeat(minOf(count, weights.keys.sumOf { have[it] ?: 0 })) {
@@ -51,7 +49,7 @@ class Tests(private val store: Store, private val study: Study, private val rand
         return open("daily", "Daily test", null, 0.0, pick.shuffled(random).mapNotNull(store::question))
     }
 
-    /** from: all, unseen, weak or an exam's number. subjects: "bcs" or a list of codes. */
+    /** from: all, unseen, weak or an exam's number. subjects: a list of codes, or none for the balance of [Mix]: mine, bcs, bank or primary. made: true takes questions that an AI wrote as well. */
     fun model(a: JsonObject): Long {
         val count = (a["count"].int() ?: 50).coerceIn(5, 200)
         val from = a["from"].text() ?: "all"
@@ -62,18 +60,19 @@ class Tests(private val store: Store, private val study: Study, private val rand
             return open("model", store.exams().firstOrNull { it.id == exam }?.heading?.name?.ifEmpty { null } ?: "Past paper", a["minutes"].int(), a["negative"].text()?.toDoubleOrNull() ?: 0.0, list)
         }
         class C(val id: Long, val subject: String, val rank: Double)
-        val extra = when (from) { "unseen" -> "AND c.question_id IS NULL"; "weak" -> "AND (c.lapses > 0 OR c.stability < 3)"; else -> "" }
+        val extra = (if (a["made"].yes()) "" else "AND q.made = 0 ") + when (from) { "unseen" -> "AND c.question_id IS NULL"; "weak" -> "AND (c.lapses > 0 OR c.stability < 3)"; else -> "" }
         // Random, but questions not met lately, missed before or asked in several exams have better chances.
         val all = db.query("SELECT q.id, COALESCE(q.subject, 'other'), c.question_id IS NULL, COALESCE(c.lapses, 0), COALESCE(c.last, 0), (SELECT COUNT(DISTINCT s.exam_id) FROM seen s WHERE s.question_id = q.id) FROM question q LEFT JOIN card c ON c.question_id = q.id WHERE ${Study.USABLE} AND COALESCE(c.hold, 0) = 0 $extra") {
             val weight = (if (it.int(2) == 1) 1.5 else 1.0) * (if (it.int(3) > 0) 1.5 else 1.0) * (if (it.int(5) > 1) 1.5 else 1.0) * (if (it.long(4) > t - 3) 0.2 else 1.0)
             C(it.long(0), it.text(1)!!, random.nextDouble().pow(1 / weight))
         }.groupBy { it.subject }
         val chosen = (a["subjects"] as? JsonArray)?.mapNotNull { it.text() }.orEmpty()
-        val weights = if (chosen.isEmpty()) (BCS + all.keys.filter { it !in BCS }.associateWith { 0 }) else chosen.associateWith { BCS[it] ?: 10 }
+        val balance = study.mix.weights(a["pattern"].text() ?: "mine")
+        val weights = if (chosen.isEmpty()) balance + all.keys.filter { it !in balance }.associateWith { 0.0 } else chosen.associateWith { maxOf(balance[it] ?: 0.0, 5.0) }
         var parts = split(count, weights, all.mapValues { it.value.size })
         val short = count - parts.values.sum()
-        // Subjects outside the BCS list only fill what the others cannot.
-        if (short > 0 && chosen.isEmpty()) parts = parts + split(short, all.keys.filter { it !in BCS }.associateWith { 1 }, all.mapValues { it.value.size })
+        // Subjects outside the balance only fill what the others cannot.
+        if (short > 0 && chosen.isEmpty()) all.keys.filter { weights.getValue(it) <= 0.0 }.let { rest -> parts = parts + split(short, rest.associateWith { 1.0 }, all.mapValues { it.value.size }) }
         val ids = parts.flatMap { (s, n) -> all[s].orEmpty().sortedByDescending { it.rank }.take(n).map { it.id } }
         return open("model", "Model test", a["minutes"].int(), a["negative"].text()?.toDoubleOrNull() ?: 0.0, ids.mapNotNull(store::question))
     }

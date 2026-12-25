@@ -19,7 +19,7 @@ class Backup(private val store: Store) {
     private val db = store.db
 
     companion object {
-        private const val FORMAT = 3
+        private const val FORMAT = 4
         /** Columns of the first format, whose files do not name them. */
         private val FIRST = linkedMapOf(
             "exam" to "id,name,post,year,date,minutes,marks,named,created",
@@ -34,11 +34,11 @@ class Backup(private val store: Store) {
         )
         private val QUESTIONS = linkedMapOf(
             "exam" to "id,name,post,year,named,created",
-            "batch" to "id,created,grouped",
+            "batch" to "id,created,grouped,makes,way,exam,single,low,high,wish",
             "file" to "id,sha,name,kind,pages,created",
             "leaf" to "file_id,no,state",
-            "page" to "id,batch_id,file_id,no,part,mode,text,whole,images,state,problem,heading,created,lines,next",
-            "question" to "id,kind,text,options,answer,printed,status,note,explanation,source,old_explanation,subject,topic,picture,doubt,checked,similar_to,page_id,created,review,reviewed,place,more,changes,fresh,mine",
+            "page" to "id,batch_id,file_id,no,part,mode,text,whole,images,state,problem,heading,created,lines,next,omitted,limits",
+            "question" to "id,kind,text,options,answer,printed,status,note,explanation,source,old_explanation,subject,topic,picture,doubt,checked,similar_to,page_id,created,review,reviewed,place,more,changes,fresh,mine,made",
             "seen" to "question_id,exam_id,page_id,number",
             "vote" to "question_id,role,model,option,reason,subject,topic,changes"
         )
@@ -54,9 +54,9 @@ class Backup(private val store: Store) {
         )
         private val TABLES = LinkedHashMap(QUESTIONS).also { it.putAll(PROGRESS) }
         private val REAL = setOf("cost", "stability", "difficulty", "negative")
-        private val WORDS = setOf("name", "post", "date", "sha", "kind", "mode", "text", "state", "problem", "heading", "book", "options", "printed", "status", "note", "explanation", "source", "old_explanation", "subject", "topic", "doubt", "role", "model", "reason", "provider", "purpose", "value", "lines", "place", "more", "before", "title", "next")
+        private val WORDS = setOf("name", "post", "date", "sha", "kind", "mode", "text", "state", "problem", "heading", "book", "options", "printed", "status", "note", "explanation", "source", "old_explanation", "subject", "topic", "doubt", "role", "model", "reason", "provider", "purpose", "value", "lines", "place", "more", "before", "title", "next", "makes", "way", "exam", "wish", "omitted")
         /** These say something about this phone, not about the person. */
-        private val HERE = setOf("lastBackup", "lastOutside", "lastDrive", "cloud.own", "pop.open", "glance", "notice")
+        private val HERE = setOf("lastBackup", "lastOutside", "lastDrive", "cloud.own", "pop.open", "glance", "notice", "work.on", "work.at")
         /** The phone may know newer AI models than an old backup. */
         private val NEWER = setOf("ai.data", "ai.before")
     }
@@ -145,7 +145,7 @@ class Backup(private val store: Store) {
         val c = open(input)
         db.together {
             if (part != Part.PROGRESS) {
-                QUESTIONS.keys.forEach { db.run("DELETE FROM $it") }
+                QUESTIONS.keys.forEach { db.run("DELETE FROM $it") }; db.run("DELETE FROM todo")
                 for (t in QUESTIONS.keys) c.rows[t].orEmpty().forEach { put(c, t, it) }
                 if (c.info.version < 2) db.run("UPDATE question SET review = 1, reviewed = created WHERE note IN ('You set this answer.', 'You accepted this answer.')")
                 if (c.info.version < 3) { db.run("UPDATE question SET subject = NULL, topic = NULL WHERE subject = 'other'"); db.run("UPDATE question SET fresh = reviewed WHERE review = 1") }
@@ -207,14 +207,15 @@ class Backup(private val store: Store) {
             for (r in c.rows["question"].orEmpty()) {
                 val text = r[col("question", "text")].text().orEmpty(); val options = unpack(r[col("question", "options")].text())
                 val old = r[0].jsonPrimitive.long
-                val same = store.finder.find(text, options)?.takeIf { it.second == QuestionMatch.SAME }?.first?.id
-                    ?: if (options.isEmpty()) db.one("SELECT id FROM question WHERE text = ?", text) { it.long(0) } else null
+                val kind = r[col("question", "kind")].text().orEmpty(); val card = kind in Kind.CARDS
+                val same = (if (card) null else store.finder.find(text, options)?.takeIf { it.second == QuestionMatch.SAME }?.first?.id)
+                    ?: if (options.isEmpty() || card) db.one("SELECT id FROM question WHERE kind = ? AND text = ?", kind, text) { it.long(0) } else null
                 // A question keeps its number when nobody else has it, so progress restored later still fits.
                 val free = db.count("SELECT (SELECT COUNT(*) FROM question WHERE id = $old) + (SELECT COUNT(*) FROM card WHERE question_id = $old) + (SELECT COUNT(*) FROM answer WHERE question_id = $old)") == 0
                 questions[old] = same ?: (if (free) old else store.freshId()).also { n ->
                     put(c, "question", r) { k, v -> when (k) { "id" -> n; "page_id" -> pages[v]; "similar_to" -> questions[v]; else -> v } }
                     if (c.info.version < 3) db.run("UPDATE question SET subject = NULL, topic = NULL WHERE id = ? AND subject = 'other'", n)
-                    store.finder.put(Stored(n, text, options)); fresh++
+                    if (!card) store.finder.put(Stored(n, text, options)); fresh++
                 }
             }
             for (r in c.rows["seen"].orEmpty()) {

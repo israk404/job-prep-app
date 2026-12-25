@@ -1,7 +1,7 @@
 // Gets photos and PDF pages ready on the phone itself: cutting, offline reading, comparing. No AI is used here.
 import { api, base64 } from './phone.js';
+import { openPdf } from './pdf.js';
 
-const MANY = 30;            // above this, only part of each page is read offline, to save time
 let readers = null;
 
 async function reader() {
@@ -50,18 +50,17 @@ async function readLines(c, image) {
 }
 
 /** Cuts one picture into pages and columns, reads it offline, and stores it. */
-async function storePicture(source, g, ids, no, quick) {
+async function storePicture(source, g, ids) {
   const cuts = await api('cut', { w: g.w, h: g.h, gray: await base64(new Blob([g.bytes])) });
   for (let p = 0; p < cuts.length; p++) {
-    const columns = cuts[p].columns.map(b => part(source, b));
-    const read = await Promise.all((quick ? [part(columns[0], [0, .08, 1, .45])] : columns).map(readLines));
-    await api('page', { ...ids, no, part: p, mode: 'image', whole: !quick, text: read.map(r => r.text).join('\n'), lines: quick ? null : read.flatMap(r => r.lines), images: await Promise.all(columns.map(async c => base64(await jpeg(c)))) });
+    const columns = cuts[p].columns.map(b => part(source, b)), read = await Promise.all(columns.map(readLines));
+    await api('page', { ...ids, part: p, mode: 'image', whole: true, text: read.map(r => r.text).join('\n'), lines: read.flatMap(r => r.lines), images: await Promise.all(columns.map(async c => base64(await jpeg(c)))) });
   }
 }
 
-async function decodePhoto(file) {
-  const b = await createImageBitmap(file).catch(() => null);
-  if (!b) throw new Error(`${file.name} could not be opened as a picture.`);
+async function decodePhoto(blob) {
+  const b = await createImageBitmap(blob).catch(() => null);
+  if (!b) throw new Error('This file could not be opened as a picture.');
   const limit = b.width > b.height * 1.15 ? 3400 : 2400, c = part(b, [0, 0, 1, 1], Math.min(limit, b.width));
   b.close();
   return c;
@@ -71,43 +70,37 @@ export async function sha256(bytes) {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-/**
- * Gets photos and chosen PDF pages ready. work: [{file, sha}] for a photo, [{pdf, name, pages, open}] for pages of a PDF.
- * Calls tell({done, total}) as pages get ready, and stops after the current page when stopped() is true.
- * Returns the problems, one line each, and the work that is left.
- */
-export async function prepare(work, tell, stopped) {
-  const problems = [], left = [], total = work.reduce((n, w) => n + (w.pages?.length ?? 1), 0), quick = total > MANY, batch = await api('batch');
-  let done = 0;
-  tell({ done, total });
-  for (const w of work) {
-    if (stopped()) { left.push(w); continue; }
-    try {
-      if (!w.pdf) {
-        const c = await decodePhoto(w.file), file = await api('file', { sha: w.sha, name: w.file.name, kind: 'image', pages: 1 });
-        await storePicture(c, grey(c), { batch, file }, 1, quick);
-      } else {
-        const doc = await w.open();
-        for (const [i, no] of w.pages.entries()) {
-          if (stopped()) { left.push({ ...w, pages: w.pages.slice(i) }); break; }
-          try { await storePdfPage(doc, no, { batch, file: w.pdf }, quick); } catch (e) { problems.push(`${w.name}, page ${no}: ${e.message}`); }
-          tell({ done: ++done, total });
-        }
-        continue;
-      }
-    } catch (e) { problems.push(`${w.file?.name ?? w.name}: ${e.message}`); }
-    tell({ done: ++done, total });
-  }
-  await rest();
-  return { problems, left };
-}
+// ---- one page after the other, for the helper in work.js ----
 
-async function storePdfPage(doc, no, ids, quick) {
+let paper = { file: null, doc: null };
+export function closePaper() { paper.doc?.close(); paper = { file: null, doc: null }; }
+
+/** Gets one page ready: t is what the app gave out with todoNext. */
+export async function prepareOne(t) {
+  const ids = { todo: t.id, batch: t.batch, file: t.file, no: t.no };
+  if (t.kind === 'pdf') {
+    if (paper.file !== t.file) { closePaper(); paper = { file: t.file, doc: await openPdf(new Uint8Array(await (await stored(t.source)).arrayBuffer())) }; }
+    return storePdfPage(paper.doc, t.no, ids);
+  }
+  const c = await decodePhoto(await (await stored(t.source)).blob());
+  await storePicture(c, grey(c), ids);
+}
+async function stored(name) { const r = await fetch('papers/' + name); if (!r.ok) throw new Error('The file is no longer in the app. Choose it again.'); return r; }
+
+async function storePdfPage(doc, no, ids) {
   const text = doc.text(no), v = doc.size(no);
   // The start of the next page goes along, so a question that runs over the page break can be finished.
-  if (await api('usable', { text })) return api('page', { ...ids, no, part: 0, mode: 'text', whole: true, text, next: no < doc.pages ? doc.text(no + 1).slice(0, 500) : null, lines: doc.lines(no), images: [await base64(await jpeg(doc.draw(no, 1000), .75))] });
+  if (await api('usable', { text })) return api('page', { ...ids, part: 0, mode: 'text', whole: true, text, next: no < doc.pages ? doc.text(no + 1).slice(0, 500) : null, lines: doc.lines(no), images: [await base64(await jpeg(doc.draw(no, 1000), .75))] });
   const c = doc.draw(no, v.w > v.h ? 2000 : 1500), g = grey(c);
-  if (g.dark > .002) await storePicture(c, g, ids, no, quick); else await api('leaf', { file: ids.file, no });   // an empty page
+  if (g.dark > .002) await storePicture(c, g, ids); else await api('leaf', { file: ids.file, no });   // an empty page
+}
+
+/** A small picture of a photo for the screen. Throws when the file is no picture. */
+export async function thumb(file) {
+  const b = await createImageBitmap(file, { resizeWidth: 160, resizeQuality: 'low' }).catch(() => null);
+  if (!b) throw new Error('not a picture');
+  const c = canvas(b.width, b.height); c.getContext('2d').drawImage(b, 0, 0); b.close();
+  return URL.createObjectURL(await jpeg(c, .7));
 }
 
 // ---- pictures of single questions ----

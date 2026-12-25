@@ -58,6 +58,12 @@ object Exams {
         return if (x != null && y != null) x == y else a.year == b.year && alike(a, b)
     }
 
+    /** For names the person wrote or chose: only the very same name and year mean the same exam. */
+    fun exactly(a: ExamHeading, b: ExamHeading): Boolean {
+        val x = bcs(title(a)); val y = bcs(title(b))
+        return if (x != null && y != null) x == y else a.year == b.year && BanglaText.key(title(a)) == BanglaText.key(title(b))
+    }
+
     /** Where the question numbers simply go on, a heading without the year still means the same exam. */
     private fun goesOn(a: ExamHeading?, b: ExamHeading?) = sameExam(a, b) || (a != null && b != null && (a.year == null || b.year == null) && alike(a, b))
 

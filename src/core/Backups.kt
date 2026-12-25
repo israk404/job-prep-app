@@ -11,8 +11,9 @@ object Backups {
     const val DAILY = 10
     const val WEEKLY = 5
 
-    fun toDelete(files: List<BackupFile>, zone: ZoneId): List<BackupFile> {
-        val newestFirst = files.sortedByDescending { it.time }
+    /** [last]: the file written just now. It is the newest even when another one has the same second. */
+    fun toDelete(files: List<BackupFile>, zone: ZoneId, last: String? = null): List<BackupFile> {
+        val newestFirst = files.sortedByDescending { it.name == last }.sortedByDescending { it.time }
         val daily = newestFirst.distinctBy { it.time.atZone(zone).toLocalDate() }.take(DAILY)
         val oldestDaily = daily.lastOrNull()?.time ?: return emptyList()
         val weekOf = { f: BackupFile -> f.time.atZone(zone).let { it.get(IsoFields.WEEK_BASED_YEAR) to it.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR) } }

@@ -1,71 +1,77 @@
 // The review desk. One question at a time with its picture, or a list to choose many at once.
 import { api } from './phone.js';
 import { locate, cutOut } from './prepare.js';
-import { h, btn, act, ask, say, hush, count, day, list as joined, LETTERS, STATE, stateOf, cutting, pageView, grow, doubtful, differences, jobCard, busy, thumbs, field, maker } from './ui.js';
+import { h, btn, act, ask, say, hush, count, day, LETTERS, KIND, PARTS, STATE, stateOf, cutting, pageView, thumbs, grow, doubtful, differences, pieces, brief, jobCard, busy, plainEnd, field, maker } from './ui.js';
 import { askButton, readyApp } from './askai.js';
+import { examField } from './exam.js';
 
-const FILTER = { all: 'All', differ: 'AIs differ', missing: 'Part missing', ready: 'AIs agree', waiting: 'Not checked', written: 'Written', old: 'Still true?', rejected: 'Rejected' };
-let filter = 'all', exam = null, listing = false, at = null, subjects = null, hide = false;
+const GROUP = { look: 'Look closely', ready: 'Ready to approve' }, OTHER = { old: 'Answers that may be out of date', rejected: 'Rejected' }, MANY = { mcq: 'MCQ', written: 'Written questions', note: 'Notes', word: 'Words' };
+/** Why something needs a look of its own. */
+const WHY_LOOK = { open: 'No AI has checked this yet.', differ: 'The AIs do not agree.', missing: 'Part of it is missing on the page.', none: 'No option seems to be right.', unread: 'Not compared with its picture yet.', word: 'It has a word the phone does not know.', time: 'The answer can change with time.', drawing: 'It needs its drawing.', written: 'Compare it with its picture.', problem: 'The second AI found something.' };
+let filter = null, exam = null, kind = null, listing = false, at = null, subjects = null, hide = false;
 const chosen = new Set();
 
 export async function review(go, want) {
-  if (want && FILTER[want]) { filter = want; at = null; listing = false; chosen.clear(); history.replaceState(null, '', '#review'); }
-  const [q, s] = await Promise.all([api('queue', { filter, exam }), api('home'), ready()]);
-  if (filter !== 'all' && !q.counts[filter]) { filter = 'all'; return review(go); }
-  if (exam && !q.exams.some(e => e.id === exam)) { exam = null; return review(go); }
-  const redo = () => go(true);
-  const chips = h('div.chips.desk', { role: 'group', 'aria-label': 'Show' }, Object.entries(FILTER).filter(([k]) => k === 'all' || q.counts[k]).map(([k, t]) => btn(`${t} ${q.counts[k]}`, () => { filter = k; at = null; chosen.clear(); redo(); }, 'chip', { 'aria-pressed': String(filter === k), 'data-k': k })));
+  if (want) { filter = GROUP[want] || OTHER[want] ? want : null; kind = MANY[want] ? want : null; exam = null; at = null; listing = false; chosen.clear(); history.replaceState(null, '', '#review'); }
+  const get = () => api('queue', { filter: filter ?? 'look', exam, kind });
+  let [q, s] = await Promise.all([get(), api('status'), ready()]);
+  const n = q.counts, redo = () => go(true);
+  // Whatever became empty is left by itself.
+  if (OTHER[filter] && !q.ids.length) { filter = null; return review(go); }
+  if (!n.all && (kind || exam)) { kind = exam = null; return review(go); }
+  if (!OTHER[filter]) { const to = filter && n[filter] ? filter : n.look ? 'look' : 'ready'; if (to !== (filter ?? 'look')) { filter = to; q = await get(); } filter = to; }
+  const chips = h('div.seg.desk', { role: 'group', 'aria-label': 'Show' }, Object.entries(GROUP).map(([k, t]) => btn([t, h('br'), h('b.num', String(n[k]))], () => { filter = k; at = null; chosen.clear(); redo(); }, '', { 'aria-pressed': String(filter === k), 'data-k': k })));
+  const only = [OTHER[filter], kind && MANY[kind], exam && (q.exams.find(e => e.id === exam)?.title ?? 'Exam without a name')].filter(Boolean), all = () => { filter = OTHER[filter] ? null : filter; exam = kind = null; at = null; chosen.clear(); redo(); };
   const head = h('div.row.top', h('h1', 'Review'), h('div.row', q.ids.length > 1 && btn(listing ? 'One by one' : 'Select', () => { listing = !listing; chosen.clear(); redo(); }, 'plain'), btn('Options', () => options(q, redo), 'plain')));
-  const job = (s.hasKey || s.job.running || s.job.message) && busy(s.job) && jobCard(s.job, redo);
-  if (!q.counts.all && !['rejected', 'old'].includes(filter)) return [head, (q.counts.rejected > 0 || q.counts.old > 0) && chips, job, h('div.empty', h('h2', 'The desk is clear'), h('p', 'Every question you have was seen by you. New ones wait here after each import.'), btn('Add questions', () => location.hash = 'add', 'main'), h('p'))];
+  const job = busy(s) && !plainEnd(s) && jobCard(s, redo), showing = only.length > 0 && h('div.row.only', h('span', 'Only: ', h('b', only.join(', '))), btn('Show all', all, 'plain'));
+  const soon = n.checking > 0 && h('p.small.soft', `${n.checking.toLocaleString('en')} more ${n.checking === 1 ? 'is' : 'are'} being checked by the AI right now.`);
+  if (!n.all && n.checking && !OTHER[filter]) return [head, job, soon];
+  if (!n.all && !OTHER[filter]) return [head, job, h('div.empty', h('h2', 'The desk is clear'), h('p', 'Everything you have was seen by you. What is new waits here first.'), btn('Add', () => location.hash = 'add', 'main'))];
   const body = h('div');
   if (listing) list(body, q, redo); else one(body, q, redo);
-  return [head, chips, job, filter === 'ready' && !listing && together(q, redo), body];
+  return [head, showing, job, !OTHER[filter] && chips, soon, filter === 'ready' && !listing && q.ids.length > 1 && together(q, redo), filter === 'look' && q.pages?.length > 0 && compare(q, redo), body];
 }
 
-const HELD = { word: n => `${n} with a word the phone does not know`, time: n => `${n} whose answer can change with time`, none: n => `${n} without a right option`, drawing: n => `${n} with a drawing`, unread: n => `${n} not compared with ${n === 1 ? 'its' : 'their'} picture yet` };
-/** What may be approved with one tap, and why the rest needs a look of its own. */
-function together(q, redo) {
-  const n = q.clear.length, rest = Object.entries(q.held).filter(([k]) => HELD[k]), waiting = rest.reduce((a, [, c]) => a + c, 0);
-  const compare = q.pages.length > 0 && btn(`Compare ${count(q.pages.length, 'page')} now`, act(async e => { const b = e.currentTarget; let i = 0; for (const p of q.pages) { b.textContent = `Reading page ${++i} of ${q.pages.length}…`; await locate(p.id, p.images).catch(() => {}); } }, redo));
-  return h('section.note', n > 0 ? h('p', h('b', `${count(n, 'question')} can be approved together. `), 'The answers agree and no word looks wrong.') : h('p', 'None of these can be approved together.'),
-    waiting > 0 && h('p.small.soft', `Left for you one by one: ${joined(rest.map(([k, c]) => HELD[k](c)))}.`),
-    h('div.actions', n > 0 && btn(`Approve ${n === 1 ? 'it' : 'all ' + n}`, act(async () => approveMany(q.clear, redo)), 'main'), compare));
-}
+/** Everything nothing speaks against, with one tap. */
+const together = (q, redo) => h('section.note', h('p', h('b', `These ${q.ids.length.toLocaleString('en')} are clear. `), 'The AIs agree and nothing looks wrong. Approve them together, or look at each one below.'), h('div.actions', btn(`Approve all ${q.ids.length.toLocaleString('en')}`, act(async () => approveMany(q.ids, redo)), 'main')));
+/** Questions from older imports, whose pages the phone has read only in part. */
+const compare = (q, redo) => h('section.note', h('p', `${count(q.held.unread, 'question')} not compared with ${q.held.unread === 1 ? 'its' : 'their'} picture yet. The phone can do that itself.`), btn(`Compare ${count(q.pages.length, 'page')} now`, act(async e => { const b = e.currentTarget; let i = 0; for (const p of q.pages) { b.textContent = `Reading page ${++i} of ${q.pages.length}…`; await locate(p.id, p.images).catch(() => {}); } }, redo)));
 async function approveMany(ids, redo) {
   const r = await api('approveMany', { ids });
   chosen.clear(); listing = false; at = null;
   dispatchEvent(new CustomEvent('desk', { detail: r.left }));
   await redo();
-  say(`${count(r.approved, 'question')} approved` + (r.held ? `, ${r.held} left for you` : ''), act(async () => { await api('undo', { token: r.undo }); await redo(); say('Undone'); }));
+  say(`${r.approved.toLocaleString('en')} approved` + (r.held ? `, ${r.held} left for you` : ''), act(async () => { await api('undo', { token: r.undo }); await redo(); say('Undone'); }));
 }
 
 async function options(q, redo) {
+  const n = q.counts, some = Object.entries(MANY).filter(([k]) => n.kinds[k] || k === kind);
+  const what = h('select', h('option', { value: '' }, 'Everything'), some.map(([k, t]) => h('option', { value: k, selected: k === kind }, `${t} (${n.kinds[k]})`)));
   const pick = h('select', h('option', { value: '' }, 'All exams'), q.exams.map(e => h('option', { value: e.id, selected: e.id === exam }, `${e.title ?? 'Exam without a name'} (${e.count})`)));
-  const cover = h('input', { type: 'checkbox', checked: hide });
-  const r = await ask('Review options', [field('Only questions from', pick), h('label.tick', cover, h('span', h('b', 'Let me answer first'), h('br'), h('span.soft', 'Hides the answer and the AIs’ opinions until you tap your own answer. Slower, but you catch more mistakes and already practise.')))], [['Done', 'ok', 'main']]);
+  const cover = h('input', { type: 'checkbox', checked: hide }), more = Object.entries(OTHER).filter(([k]) => n[k] > 0);
+  const r = await ask('Review options', [some.length > 1 && field('Show', what), q.exams.length > 1 && field('Only from', pick), h('label.tick', { style: 'margin-top:16px' }, cover, h('span', h('b', 'Let me answer first'), h('br'), h('span.small.soft', 'Hides the answer and the AIs’ opinions until you tap your own answer. Slower, but you catch more mistakes and already practise.'))),
+    more.length > 0 && h('div.lines', { style: 'margin-top:16px' }, more.map(([k, t]) => h('button.folder', { type: 'button', onclick: e => e.currentTarget.closest('dialog').close(k) }, h('span', t), h('span.soft.num', String(n[k])))))].filter(Boolean), [['Done', 'ok', 'main']]);
   if (!r) return;
-  exam = pick.value ? +pick.value : null;
+  if (OTHER[r]) { filter = r; kind = exam = null; } else { kind = what.value || null; exam = pick.value ? +pick.value : null; }
+  at = null;
   if (hide !== cover.checked) { hide = cover.checked; await api('set', { name: 'review.hide', value: hide ? '1' : '' }); }
   redo();
 }
 
 /** The form that gives a name to an exam whose heading was not on any page. */
-function nameForm(e, known, redo) {
-  const name = h('input', { placeholder: 'Food Department, Sub-Inspector' }), year = h('input', { type: 'number', inputmode: 'numeric', min: 1971, max: 2100 }), into = h('select', h('option', { value: '' }, 'A new exam'), known.map(k => h('option', { value: k.id }, [k.name, k.year].filter(Boolean).join(', '))));
-  const write = h('div', field('Exam name', name), field('Year', year));
-  into.addEventListener('change', () => { write.hidden = !!into.value; });
-  return h('section', h('p.soft', `${count(e.count, 'question')}, ` + (e.first != null ? `number ${e.first} to ${e.last}, ` : '') + `from ${e.file}`), thumbs(e.page, e.images), known.length > 0 && field('They belong to', into), write,
-    h('div.actions', btn('Save name', act(async () => { await api('nameExam', { id: e.id, ...(into.value ? { into: +into.value } : { name: name.value, year: year.value || null }) }); say('Exam name saved'); }, redo), 'main')));
+function nameForm(e, redo) {
+  const w = { way: null, exam: null };
+  return h('section', h('p.soft', `${count(e.count, 'question')}, ` + (e.first != null ? `number ${e.first} to ${e.last}, ` : '') + `from ${e.file}`), thumbs(e.page, e.images), examField(w, { find: false, none: false }),
+    h('div.actions', btn('Save name', act(async () => { if (!w.exam) throw new Error('Choose the exam first.'); await api('nameExam', { id: e.id, ...(w.exam.id ? { into: w.exam.id } : { name: w.exam.name, year: w.exam.year }) }); say('Exam name saved'); await redo(); }), 'main')));
 }
 export async function names(go) {
   const r = await api('unnamed');
-  return [btn('‹ Back', () => history.back(), 'plain back'), h('h1', 'Exams without a name'), r.exams.length ? r.exams.map(e => nameForm(e, r.known, () => go(true))) : h('p', 'Every exam has a name.')];
+  return [btn('‹ Back', () => history.back(), 'plain back'), h('h1', 'Exams without a name'), r.exams.length ? r.exams.map(e => nameForm(e, () => go(true))) : h('p', 'Every exam has a name.')];
 }
 async function askName(id, redo) {
   const r = await api('unnamed'), e = r.exams.find(x => x.id === id);
   if (!e) return redo();
-  const d = h('dialog', { onclose: () => d.remove() }, h('h3', 'Which exam is this?'), nameForm(e, r.known, () => { d.close(); redo(); }), btn('Cancel', () => d.close(), 'plain'));
+  const d = h('dialog', { onclose: () => d.remove() }, h('h3', 'Which exam is this?'), nameForm(e, () => { d.close(); redo(); }), btn('Cancel', () => d.close(), 'plain'));
   document.body.append(d); d.showModal();
 }
 
@@ -81,7 +87,7 @@ function one(body, q, redo) {
     const mine = at, card = await fetchOne(mine);
     if (at !== mine || !body.isConnected && body.childNodes.length) return;
     if (!card) { ids = ids.filter(x => x !== mine); return show(); }
-    body.replaceChildren(paper(card, { place: `${i + 1} of ${ids.length}`, prev: i > 0 && (() => { i--; show(); }), next: i < ids.length - 1 && (() => { i++; show(); }), stale: filter === 'old', done, reload: () => { ready.delete(mine); return show(); }, redo }));
+    body.replaceChildren(sheetOf(card, { place: `${i + 1} of ${ids.length}`, prev: i > 0 && (() => { i--; show(); }), next: i < ids.length - 1 && (() => { i++; show(); }), stale: filter === 'old', done, reload: () => { ready.delete(mine); return show(); }, redo }));
     ids.slice(i + 1, i + 3).forEach(fetchOne);
   };
   const done = (id, r, word) => {
@@ -92,11 +98,44 @@ function one(body, q, redo) {
     recount();
     show(); scrollTo({ top: Math.min(scrollY, body.offsetTop - 8) });
   };
-  const recount = async () => { const n = (await api('queue', { filter, exam })).counts; document.querySelectorAll('.desk .chip').forEach(b => { const k = b.dataset.k; b.textContent = `${FILTER[k]} ${n[k]}`; b.hidden = !n[k] && k !== 'all'; }); };
+  const recount = async () => { const n = (await api('queue', { filter, exam, kind })).counts; document.querySelectorAll('.desk button').forEach(b => { b.querySelector('b').textContent = String(n[b.dataset.k]); }); };
   show();
 }
 
 const WHY = { printed: 'From the source', fixed: 'Corrected by AI', ai: 'Written by AI', user: 'Your words' };
+
+/** Text that turns into a writing field when tapped. busy(true) is called while it is written in. */
+function writing(get, set, look, label, tag = 'div', busy = () => {}) {
+  const box = h(tag + '.writable', { tabIndex: 0, role: 'button', 'aria-label': 'Edit ' + label });
+  const rest = () => box.replaceChildren(...[look(get())].flat(5));
+  const start = () => {
+    if (box.querySelector('textarea')) return;
+    const t = grow(h('textarea', { rows: 1, 'aria-label': label })); t.value = get();
+    t.addEventListener('input', () => set(t.value)); t.addEventListener('blur', () => { set(t.value.trim()); rest(); busy(false); });
+    box.replaceChildren(t); busy(true); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+  };
+  box.addEventListener('click', start); box.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === box) { e.preventDefault(); start(); } });
+  box.start = start; rest(); return box;
+}
+
+/** Subject, topic, and whether it can change with time. */
+function folders(q, edit) {
+  const topics = h('select', { 'aria-label': 'Topic', onchange: () => { edit.topic = topics.value; } }), subject = h('select', { 'aria-label': 'Subject', onchange: () => { edit.subject = subject.value; edit.topic = ''; fill(); } }, !edit.subject && h('option', { value: '' }, 'Choose a subject'), subjects.map(x => h('option', { value: x.code, selected: x.code === edit.subject }, x.name)));
+  const fill = () => topics.replaceChildren(h('option', { value: '' }, 'No topic'), ...(subjects.find(x => x.code === edit.subject)?.topics ?? []).map(t => h('option', { value: t, selected: t === edit.topic }, t)));
+  fill();
+  const lasting = h('input', { type: 'checkbox', checked: q.changes === true, onchange: () => { edit.changes = lasting.checked; } });
+  return [h('div.two', subject, topics), h('label.tick.lasting', lasting, h('span', q.kind === 'mcq' ? 'The answer can change with time' : 'This can change with time'))];
+}
+
+/** Where something comes from, in a few words. */
+const origin = (q, seen) => seen?.title ?? (q.own != null ? 'From your text' : seen?.exam ? 'Exam without a name' : seen?.file ? 'From ' + seen.file.replace(/\.pdf$/i, '') : q.made ? 'Made by AI' : 'Not from an exam');
+const pager = nav => h('span.row.pager', nav.prev && btn('‹', nav.prev, 'plain', { 'aria-label': 'Previous one' }), h('span.num', nav.place), nav.next && btn('›', nav.next, 'plain', { 'aria-label': 'Next one' }));
+/** The row that decides. body() gives what is saved. */
+const decision = (q, nav, body, check = () => {}) => q.review === 2 ? [btn('Bring back to review', act(async () => { await api('reopen', { ids: [q.id] }); say('It waits for review again'); nav.redo(); }), 'main')] : [
+  btn(q.review === 1 ? 'Remove' : 'Reject', act(async () => nav.done(q.id, await api('reject', { ids: [q.id] }), q.review === 1 ? 'Removed from the bank' : 'Rejected')), 'danger'),
+  btn(nav.stale ? 'Still right' : q.review === 1 ? 'Save' : 'Approve', act(async () => { document.activeElement?.blur?.(); check(); hush(); nav.done(q.id, await api('approve', body()), nav.stale ? 'Confirmed for now' : q.review === 1 ? 'Saved' : 'Approved'); }), 'main', { 'data-do': 'approve' })];
+
+export const sheetOf = (q, nav) => q.kind === 'mcq' ? paper(q, nav) : cardPaper(q, nav);
 
 function paper(q, nav) {
   const edit = { text: q.text, options: [...q.options], explanation: q.explanation ?? '', subject: q.subject ?? '', topic: q.topic ?? '', changes: q.changes };
@@ -110,19 +149,7 @@ function paper(q, nav) {
   showPicture();
   if (q.page && q.images && !q.lined) locate(q.page, q.images).then(async () => { const n = (await api('cards', { ids: [q.id] }))[0]; if (n && picture.isConnected) { q.place = n.place; q.lined = true; showPicture(); drawReason(); } }).catch(e => { if (picture.isConnected) { q.lined = true; showPicture(); if (!/no longer on the phone/.test(e.message)) say(e.message); } });
 
-  /** Text that turns into a writing field when tapped. */
-  const writable = (get, set, look, label, tag = 'div') => {
-    const box = h(tag + '.writable', { tabIndex: 0, role: 'button', 'aria-label': 'Edit ' + label });
-    const rest = () => box.replaceChildren(...[look(get())].flat(5));
-    const start = () => {
-      if (box.querySelector('textarea')) return;
-      const t = grow(h('textarea', { rows: 1, 'aria-label': label })); t.value = get();
-      t.addEventListener('input', () => set(t.value)); t.addEventListener('blur', () => { set(t.value.trim()); rest(); picture.classList.remove('stick'); });
-      box.replaceChildren(t); picture.classList.add('stick'); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
-    };
-    box.addEventListener('click', start); box.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === box) { e.preventDefault(); start(); } });
-    rest(); return box;
-  };
+  const writable = (get, set, look, label, tag) => writing(get, set, look, label, tag, on => picture.classList.toggle('stick', on));
 
   const sheet = h('div.answers'), opinions = h('div'), letters = h('div.says', { 'aria-label': 'Opinions' }), bar = h('div.decide.wrap', letters);
   const circle = (i, label) => btn(h('span.dot', i < 0 ? '✕' : LETTERS[i] ?? '?'), () => { answer = i; if (covered) covered = false; draw(); }, 'pick-one' + (answer === i ? '.right' : ''), { 'aria-label': label, 'aria-pressed': String(answer === i) });
@@ -135,10 +162,7 @@ function paper(q, nav) {
   };
   draw();
 
-  const topics = h('select', { 'aria-label': 'Topic', onchange: () => { edit.topic = topics.value; } }), subject = h('select', { 'aria-label': 'Subject', onchange: () => { edit.subject = subject.value; edit.topic = ''; fill(); } }, !edit.subject && h('option', { value: '' }, 'Choose a subject'), subjects.map(x => h('option', { value: x.code, selected: x.code === edit.subject }, x.name)));
-  const fill = () => topics.replaceChildren(h('option', { value: '' }, 'No topic'), ...(subjects.find(x => x.code === edit.subject)?.topics ?? []).map(t => h('option', { value: t, selected: t === edit.topic }, t)));
-  fill();
-  const lasting = h('input', { type: 'checkbox', checked: q.changes === true, onchange: () => { edit.changes = lasting.checked; } });
+  const filed = folders(q, edit);
   const asked = Math.max(0, ...q.seen.map(s => +(/\b(19|20)\d\d\b/.exec(s.title ?? '')?.[0] ?? 0))), stale = nav.stale;
   const time = q.changes && (stale ? `This answer can change with time. ${q.confirmed ? `You last confirmed it on ${day(q.confirmed)}.` : ''} Is it still right?` : q.review === 0 && asked && asked < new Date().getFullYear() ? `This answer can change with time, and the paper is from ${asked}. Is it still right today?` : null);
 
@@ -158,23 +182,86 @@ function paper(q, nav) {
   drawReason();
 
   const body = () => ({ id: q.id, text: edit.text, options: edit.options.filter((o, i) => o.trim() || i < q.options.length), answer: answer === -1 || answer == null ? null : answer, none: answer === -1, explanation: edit.explanation, subject: edit.subject, topic: edit.topic, changes: edit.changes });
-  bar.append(...(q.review === 2 ? [btn('Bring back to review', act(async () => { await api('reopen', { ids: [q.id] }); say('It waits for review again'); nav.redo(); }), 'main')] : [
-    btn(q.review === 1 ? 'Remove' : 'Reject', act(async () => nav.done(q.id, await api('reject', { ids: [q.id] }), q.review === 1 ? 'Removed from the bank' : 'Rejected')), 'danger'),
-    btn(stale ? 'Still right' : q.review === 1 ? 'Save' : 'Approve', act(async () => { document.activeElement?.blur?.(); if (q.kind === 'mcq' && answer == null) throw new Error('Tap the circle of the right answer first.'); hush(); nav.done(q.id, await api('approve', body()), stale ? 'Confirmed for now' : q.review === 1 ? 'Saved' : 'Approved'); }), 'main', { 'data-do': 'approve' })]));
+  bar.append(...decision(q, nav, body, () => { if (answer == null) throw new Error('Tap the circle of the right answer first.'); }));
 
   return h('article.paper',
-    h('div.row.small.soft', h('span', !seen?.title && seen?.exam ? btn('Name this exam', () => askName(seen.exam, () => nav.reload ? nav.reload() : nav.redo()), 'inline') : seen?.title ?? 'Exam without a name', seen?.number != null && `, question ${seen.number}`), h('span.row.pager', nav.prev && btn('‹', nav.prev, 'plain', { 'aria-label': 'Previous question' }), h('span.num', nav.place), nav.next && btn('›', nav.next, 'plain', { 'aria-label': 'Next question' }))),
-    picture, time && h('p.note.warn', time), q.status === 'INCOMPLETE' && h('p.note.warn', 'Part of this question is missing on the page. Fill it in from the picture, or reject it.'), other, !other && q.unclear.length > 0 && h('p.small.soft', { style: 'margin:4px 0 0' }, 'Compare the underlined words with the picture.'), words, sheet, opinions,
-    h('hr'), reason, h('hr'), h('div.two', subject, topics), h('label.tick.lasting', lasting, h('span', 'The answer can change with time')),
-    q.seen.length > 1 && h('p.small.soft', 'Also asked in ' + q.seen.filter(s => s !== seen).map(s => s.title ?? 'an exam without a name').join(', ')),
+    h('div.row.small.soft', h('span', !seen?.title && seen?.exam ? btn('Name this exam', () => askName(seen.exam, () => nav.reload ? nav.reload() : nav.redo()), 'inline') : origin(q, seen), seen?.number != null && `, question ${seen.number}`), pager(nav)),
+    q.made && h('p.small.soft', { style: 'margin:0 0 6px' }, h('b', 'Made by AI'), ` ${q.own ? 'from your text' : 'from this page'}. Check the answer and the other options.`), q.why && !['missing', 'word', time && 'time', q.other && 'differ'].includes(q.why) && h('p.small.state.NEEDS_REVIEW', { style: 'margin:0 0 6px' }, WHY_LOOK[q.why]),
+    q.own ? null : picture, q.own && h('details.source', h('summary', 'Your text'), h('p', q.own)), time && h('p.note.warn', time), q.status === 'INCOMPLETE' && h('p.note.warn', 'Part of this question is missing on the page. Fill it in from the picture, or reject it.'), other, !other && q.unclear.length > 0 && h('p.small.soft', { style: 'margin:4px 0 0' }, 'Compare the underlined words with the picture.'), words, sheet, opinions,
+    h('hr'), reason, h('hr'), filed,
+    q.seen.filter(s => s !== seen && s.title).length > 0 && h('p.small.soft', 'Also asked in ' + q.seen.filter(s => s !== seen && s.title).map(s => s.title).join(', ')),
     q.similar && h('details', h('summary', 'A similar question is in your bank'), h('p', q.similar.text), h('p.soft', q.similar.options.map((o, i) => `${LETTERS[i]}) ${o}`).join('  '))),
-    q.kind === 'mcq' && h('div.help', askButton(q), btn('Ask the AI again', act(() => again([q], nav.redo)))), bar);
+    h('div.help', askButton(q), btn('Ask the AI again', act(() => again([q], nav.redo)))), bar);
+}
+
+// ---- notes, words and written questions ----
+
+/** A line as single words, so each can be hidden with a tap. Signs and spaces stand alone. */
+const tokens = line => pieces(line).flatMap(([t, hid]) => t.split(/(\s+|[।,;:!?()"“”‘’]+)/).filter(Boolean).map(x => ({ t: x, hid, gap: /^[\s।,;:!?()"“”‘’]+$/.test(x) })));
+const joined = list => {
+  let out = '', open = false;
+  list.forEach((w, i) => {
+    const hid = w.gap && !w.hid ? /^\s+$/.test(w.t) && !!list[i - 1]?.hid && !!list[i + 1]?.hid : w.hid && !(w.gap && (!list[i - 1]?.hid || !list[i + 1]?.hid));
+    if (hid !== open) { out += hid ? '[[' : ']]'; open = hid; }
+    out += w.t;
+  });
+  return out + (open ? ']]' : '');
+};
+/** After the text of a line was changed, the same words are hidden again where they still stand. */
+const hideAgain = (text, before) => pieces(before).filter(([, hid]) => hid).reduce((t, [w]) => { const at = t.indexOf(w); return at < 0 || t.lastIndexOf('[[', at) > t.lastIndexOf(']]', at) ? t : `${t.slice(0, at)}[[${w}]]${t.slice(at + w.length)}`; }, text);
+
+function noteLines(edit) {
+  const box = h('div.notelines');
+  const line = i => {
+    const row = h('div.noteline');
+    const rest = () => {
+      const list = tokens(edit.lines[i]), words = h('p'), change = () => { edit.lines[i] = joined(list); rest(); };
+      for (let k = 0; k < list.length; k++) {
+        const w = list[k];
+        if (!w.hid) { words.append(w.gap ? w.t : h('span.w', { onclick: () => { w.hid = true; change(); } }, w.t)); continue; }
+        const from = k; while (list[k + 1]?.hid) k++;
+        words.append(btn(list.slice(from, k + 1).map(x => x.t).join(''), () => { list.slice(from, k + 1).forEach(x => { x.hid = false; }); change(); }, 'hid', { 'aria-label': `${list.slice(from, k + 1).map(x => x.t).join('')}, hidden. Tap to show it.` }));
+      }
+      row.replaceChildren(words, btn('Edit', write, 'plain.small'));
+    };
+    const write = () => {
+      const was = edit.lines[i], t = grow(h('textarea', { rows: 1, 'aria-label': 'This line' })); t.value = pieces(was).map(([x]) => x).join('');
+      t.addEventListener('input', () => { edit.lines[i] = hideAgain(t.value, was); });
+      t.addEventListener('blur', () => { if (!t.value.trim()) { edit.lines.splice(i, 1); draw(); } else { edit.lines[i] = hideAgain(t.value.trim(), was); rest(); } });
+      row.replaceChildren(t); t.focus();
+    };
+    edit.lines[i] ? rest() : setTimeout(write);
+    if (!edit.lines[i]) row.replaceChildren(h('p.soft', '…'));
+    return row;
+  };
+  const draw = () => box.replaceChildren(...edit.lines.map((_, i) => line(i)), btn('Add a line', () => { edit.lines.push(''); draw(); }, 'plain'));
+  draw();
+  return box;
+}
+
+function cardPaper(q, nav) {
+  const edit = { text: q.text, lines: [...q.options], explanation: q.explanation ?? '', subject: q.subject ?? '', topic: q.topic ?? '', changes: q.changes }, seen = q.seen.find(s => s.page === q.page) ?? q.seen[0];
+  const head = writing(() => edit.text, v => { edit.text = v; }, v => v || h('span.soft', 'Tap to write'), { note: 'the heading', word: 'the word' }[q.kind] ?? 'the question', 'div.ask');
+  const small = (label, i) => h('div.part', h('span.small.soft', label), writing(() => edit.lines[i] ?? '', v => { edit.lines[i] = v; }, v => v || h('span.soft', '–'), label.toLowerCase()));
+  const points = h('div.notelines'), drawPoints = () => points.replaceChildren(...edit.lines.map((_, i) => h('div.noteline', writing(() => edit.lines[i], v => { edit.lines[i] = v; }, v => v || h('span.soft', '(empty, will be left out)'), 'this point'))), btn('Add a point', () => { edit.lines.push(''); drawPoints(); points.querySelectorAll('.writable')[edit.lines.length - 1].start(); }, 'plain'));
+  if (q.kind === 'written') drawPoints();
+  const middle = q.kind === 'note' ? [h('p.small.soft', { style: 'margin:0 0 4px' }, 'Tap a word to hide it for learning, or to show it again.'), noteLines(edit)]
+    : q.kind === 'word' ? PARTS.map(small)
+    : [h('h4', 'Points of a full answer'), points, h('h4', 'Model answer'), writing(() => edit.explanation, v => { edit.explanation = v; }, v => v || h('span.soft', 'None yet. Tap to write one. With an answer it comes into your learning.'), 'the model answer')];
+  const body = () => ({ id: q.id, text: edit.text, options: edit.lines, explanation: edit.explanation, subject: edit.subject, topic: edit.topic, changes: edit.changes });
+  const short = q.own && q.own.length < 400, picture = q.page && q.images ? cutting(q) : null;
+  return h('article.paper',
+    h('div.row.small.soft', h('span', h('b', KIND[q.kind]), ', ' + origin(q, seen).replace(/^./, c => c.toLowerCase()), seen?.number != null && `, question ${seen.number}`), pager(nav)),
+    q.why === 'problem' ? h('div.note.warn', h('b', WHY_LOOK.problem), h('p', q.note)) : q.why ? h('p.small.state.NEEDS_REVIEW', { style: 'margin:0 0 6px' }, WHY_LOOK[q.why]) : null,
+    q.kind === 'written' && picture, head, middle,
+    q.own && h('details.source', { open: !!short }, h('summary', 'Your text'), h('p', q.own)), q.kind !== 'written' && picture && h('details.source', h('summary', 'The page it comes from'), picture),
+    h('hr'), folders(q, edit), h('div.decide.wrap', decision(q, nav, body)));
 }
 
 /** What the source and each AI say, side by side. */
 function opinion(q, answer, open) {
   if (q.kind !== 'mcq') return {};
-  const says = [q.printed != null && { who: 'Source', option: q.printed === 'none' ? null : +q.printed, none: q.printed === 'none' }, ...q.votes.map(v => ({ who: maker(v.model), option: v.option, none: v.option == null, why: v.reason }))].filter(Boolean);
+  const says = [q.printed != null && { who: q.made ? 'Maker' : 'Source', option: q.printed === 'none' ? null : +q.printed, none: q.printed === 'none' }, ...q.votes.map(v => ({ who: maker(v.model), option: v.option, none: v.option == null, why: v.reason }))].filter(Boolean);
   if (!says.length) return { says: q.checked ? [] : [h('span.small.soft', 'The AI has not checked this answer yet.')] };
   const same = says.every(s => s.option === says[0].option && s.none === says[0].none);
   return {
@@ -212,29 +299,29 @@ async function again(cards, redo) {
 // ---- the list, for choosing many ----
 
 function list(body, q, redo) {
-  const rows = h('div.picks'), more = h('div'), bar = h('div.decide.wrap'), clear = filter === 'ready' ? new Set(q.clear) : null;
+  const rows = h('div.picks'), more = h('div'), bar = h('div.decide.wrap'), clear = filter === 'ready', seen = new Map();
   let shown = 0;
   const update = () => {
-    const n = chosen.size, good = clear ? [...chosen].filter(id => clear.has(id)).length : 0;
+    const n = chosen.size, mcq = [...chosen].some(id => (seen.get(id)?.kind ?? 'mcq') === 'mcq');
     bar.hidden = !n;
-    bar.replaceChildren(...[h('span.num.whole', `${n} chosen` + (clear && good < n ? `, ${n - good} of them need a look of their own` : '')),
-      btn('Reject', act(async () => { const r = await api('reject', { ids: [...chosen] }); chosen.clear(); dispatchEvent(new CustomEvent('desk', { detail: r.left })); await redo(); say(`${count(n, 'question')} rejected`, act(async () => { await api('undo', { token: r.undo }); await redo(); say('Undone'); })); }), 'danger'),
-      btn('Ask the AI', act(async () => { const ids = [...chosen], cards = []; for (let i = 0; i < ids.length; i += 40) cards.push(...await api('cards', { ids: ids.slice(i, i + 40) })); await again(cards.filter(c => c.kind === 'mcq'), redo); }), clear ? '' : 'main'),
-      clear && btn(good ? `Approve ${good}` : 'Approve', act(() => approveMany([...chosen], redo)), 'main', { disabled: !good })].filter(Boolean));
+    bar.replaceChildren(...[h('span.num.whole', `${n} chosen`),
+      btn('Reject', act(async () => { const r = await api('reject', { ids: [...chosen] }); chosen.clear(); dispatchEvent(new CustomEvent('desk', { detail: r.left })); await redo(); say(`${n} rejected`, act(async () => { await api('undo', { token: r.undo }); await redo(); say('Undone'); })); }), 'danger'),
+      mcq && filter !== 'rejected' && btn('Ask the AI', act(async () => { const ids = [...chosen], cards = []; for (let i = 0; i < ids.length; i += 40) cards.push(...await api('cards', { ids: ids.slice(i, i + 40) })); await again(cards.filter(c => c.kind === 'mcq'), redo); }), clear ? '' : 'main'),
+      clear && btn(`Approve ${n}`, act(() => approveMany([...chosen], redo)), 'main')].filter(Boolean));
   };
   const load = async () => {
     const part = await api('cards', { ids: q.ids.slice(shown, shown + 25) });
     shown += 25;
     rows.append(...part.map(c => {
-      const t = h('input', { type: 'checkbox', checked: chosen.has(c.id), 'aria-label': 'Choose this question', onchange: () => { t.checked ? chosen.add(c.id) : chosen.delete(c.id); update(); } }); t.dataset.id = c.id;
-      const why = clear && !clear.has(c.id) ? c.unclear.length ? `Look at: ${c.unclear.join(', ')}` : c.changes ? 'Can change with time' : 'Needs a look' : STATE[stateOf(c)] + (c.other ? ', two readings' : '');
-      return h('div.pickrow', h('label', t), btn([h('span.askline', c.text || '(no text)'), h('span.small.state.' + (clear && !clear.has(c.id) ? 'NEEDS_REVIEW' : stateOf(c)), why)], () => { at = c.id; listing = false; redo(); }, 'plain'));
+      seen.set(c.id, c);
+      const t = h('input', { type: 'checkbox', checked: chosen.has(c.id), 'aria-label': 'Choose this one', onchange: () => { t.checked ? chosen.add(c.id) : chosen.delete(c.id); update(); } }); t.dataset.id = c.id;
+      const why = c.why ? c.why === 'word' ? `Look at: ${c.unclear.join(', ')}` : c.why === 'problem' ? c.note : c.other ? 'Two readings differ.' : WHY_LOOK[c.why] : c.kind === 'mcq' ? (c.made ? 'Made by AI, ' : '') + STATE[stateOf(c)].toLowerCase() : KIND[c.kind];
+      return h('div.pickrow', h('label', t), btn([h('span.askline', c.text || '(no text)', c.kind !== 'mcq' && h('span.soft', { style: 'font-weight:400' }, ' ' + brief(c))), h('span.small.state.' + (c.why ? 'NEEDS_REVIEW' : 'VERIFIED'), why.replace(/^./, x => x.toUpperCase()))], () => { at = c.id; listing = false; redo(); }, 'plain'));
     }));
     more.replaceChildren(...(shown < q.ids.length ? [btn('Show more', act(load), 'wide')] : []));
   };
-  const every = clear ? q.clear : q.ids;
-  const all = h('input', { type: 'checkbox', disabled: !every.length, onchange: () => { chosen.clear(); if (all.checked) every.forEach(id => chosen.add(id)); rows.querySelectorAll('input').forEach(x => { x.checked = chosen.has(+x.dataset.id); }); update(); } });
-  body.replaceChildren(h('p.soft', clear ? 'Tap a question to open it. Those marked in orange cannot be approved from this list.' : 'Tap a question to open it. Here every question is approved on its own, so each one is really seen.'), h('label.tick', all, h('span', clear ? `All ${every.length} clear ones` : `All ${every.length}`)), rows, more, bar);
+  const all = h('input', { type: 'checkbox', disabled: !q.ids.length, onchange: () => { chosen.clear(); if (all.checked) q.ids.forEach(id => chosen.add(id)); rows.querySelectorAll('input').forEach(x => { x.checked = chosen.has(+x.dataset.id); }); update(); } });
+  body.replaceChildren(h('p.soft', 'Tap one to open it, or tick several.' + (clear || OTHER[filter] ? '' : ' These are approved one by one, so each is really seen.')), h('label.tick', all, h('span', `All ${q.ids.length.toLocaleString('en')}`)), rows, more, bar);
   update(); act(load)();
 }
 
@@ -246,11 +333,10 @@ export async function editor(id) {
   if (!q) throw new Error('This question no longer exists.');
   return new Promise(done => {
     let changed = false;
-    const box = h('div'), d = h('dialog.page', { onclose: () => { d.remove(); done(changed); } }, h('div.row.top', h('h2', 'Edit this question'), btn('Close', () => d.close(), 'plain')), box);
-    const draw = q => box.replaceChildren(paper(q, { place: '', done: (i, r, word) => { changed = true; d.close(); dispatchEvent(new CustomEvent('desk', { detail: r.left })); say(word); }, reload: async () => draw(await load()), redo: async () => { changed = true; d.close(); } }));
+    const box = h('div'), d = h('dialog.page', { onclose: () => { d.remove(); done(changed); } }, h('div.row.top', h('h2', q.kind === 'mcq' ? 'Edit this question' : 'Edit this'), btn('Close', () => d.close(), 'plain')), box);
+    const draw = q => box.replaceChildren(sheetOf(q, { place: '', done: (i, r, word) => { changed = true; d.close(); dispatchEvent(new CustomEvent('desk', { detail: r.left })); say(word); }, reload: async () => draw(await load()), redo: async () => { changed = true; d.close(); } }));
     draw(q); document.body.append(d); d.showModal(); d.scrollTo(0, 0);
   });
 }
 
-export { paper };
 export async function ready() { await readyApp(); if (!subjects) { const x = await api('settings'); subjects = x.subjects; hide = x.own['review.hide'] === '1'; } }

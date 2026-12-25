@@ -1,0 +1,114 @@
+package com.israk.jobprep.core
+
+import com.israk.jobprep.core.Reading.int
+import com.israk.jobprep.core.Reading.text
+import com.israk.jobprep.core.Reading.yes
+import kotlinx.serialization.json.*
+
+/** What a page or a text can become. */
+object Kind {
+    const val MCQ = "mcq"
+    const val WRITTEN = "written"
+    const val NOTE = "note"
+    const val WORD = "word"
+    val ALL = listOf(MCQ, WRITTEN, NOTE, WORD)
+    val QUESTIONS = setOf(MCQ, WRITTEN)
+    val CARDS = setOf(NOTE, WORD)
+}
+
+/** The lines of a note, where [[double brackets]] stand around the words that are hidden while learning. */
+object Notes {
+    private val hidden = Regex("\\[\\[(.+?)\\]\\]")
+
+    /** Brackets that do not belong together are taken away, and nothing is hidden twice. */
+    fun tidy(line: String): String {
+        val out = StringBuilder(); var from = 0
+        for (m in hidden.findAll(line)) { out.append(bare(line.substring(from, m.range.first))); val w = bare(m.groupValues[1]).trim(); if (w.isNotEmpty()) out.append("[[").append(w).append("]]"); from = m.range.last + 1 }
+        return out.append(bare(line.substring(from))).toString().trim()
+    }
+    private fun bare(s: String) = s.replace("[[", "").replace("]]", "")
+    fun plain(line: String): String = bare(line)
+    fun hides(line: String): Boolean = hidden.containsMatchIn(line)
+}
+
+/** The instructions for turning a text into questions, notes and words, and for checking them. */
+object Making {
+    private const val IMAGES = "These images are pieces of one page, in reading order: left column first. Neighbouring pieces overlap a little, so ignore cut-off words at an edge.\n"
+    private const val PDF = "These images show neighbouring pages of a PDF, and their exact text is given at the end. Take every letter from the text.\n"
+    private const val TEXT = "The source is the text at the end.\n"
+
+    private const val QUESTIONS = """
+"questions": multiple-choice questions.
+If the source shows questions with options, copy each of them exactly as printed, without correcting, translating or solving, and make no others. Then "key" is the printed answer letter or null, "x" the printed explanation or null, "n" the printed number or null, and "new" is false.
+"""
+    private const val NEW_QUESTIONS = """Only if the source shows no question at all, make some from its facts, with "new" true. One question for each fact that an exam would ask, the most important ones first, at most 12. Write them the way job exams do: short, one clear right answer, four options of the same kind and about the same length, three of them wrong without any doubt but believable. No "all of these" or "none of these". Change the place of the right answer from question to question. "key" is its letter, "x" one short sentence with the fact. The question must make sense to someone who never saw the source.
+"""
+    private const val WRITTEN = """
+"written": questions of a written exam, without options.
+If the source shows such questions, copy each of them exactly as printed, "new" false. "p" and "x" then hold only what the source prints as the answer.
+"""
+    private const val NEW_WRITTEN = """Only if the source shows no question at all, make one to three from it, with "new" true. "p" lists the 3 to 6 points a full answer needs, each in a few words, and "x" is a model answer of at most 120 words, both from the source only.
+"""
+    private const val NOTES = """
+"notes": short notes for learning by heart.
+One note for each topic of the source. "h" is a heading of 2 to 6 words. "l" holds 1 to 6 lines, each with one fact, short and simple, at most 20 words, in the language of the source.
+Use only what the source says. Add no fact, date, name or example, even if you know more. If the source is one short clear line, keep its words as they are. If it is a question with its answer, turn it into a statement.
+In each line put the one or two words, names, years or numbers an exam would ask for in double square brackets, like this: মুজিবনগর সরকার শপথ নেয় [[১৭ এপ্রিল ১৯৭১]]। Hide little: the rest of the line must still show what is asked.
+"doubt" names in a few words a fact of the source that you believe is wrong, otherwise it is null. Keep the source's fact in the note even then.
+"""
+    private const val WORDS = """
+"words": words and phrases to learn.
+One entry for every word, phrase, idiom, proverb, বাগধারা, সমার্থক or বিপরীত শব্দ, পারিভাষিক শব্দ and এক কথায় প্রকাশ in the source, in its order, leaving out none. If the source is ordinary text, take only the words worth learning for an exam, at most 15.
+"w" is the word or phrase as it stands; for এক কথায় প্রকাশ it is the long phrase. "m" is its meaning: for an English word the Bangla meaning, then a semicolon and a short English meaning; for a Bangla word or idiom its simple Bangla meaning; for এক কথায় প্রকাশ the one word. "s" gives up to three words with the same meaning, "a" up to two with the opposite meaning, "e" one short example sentence, in the language of "w". Use null where there is none or you are not sure. Keep what the source itself gives.
+"""
+    private val SHAPE = mapOf(
+        Kind.MCQ to "\"questions\":[{\"n\":null,\"q\":\"\",\"o\":[\"\",\"\",\"\",\"\"],\"key\":\"ক\",\"x\":null,\"new\":true}]", Kind.WRITTEN to "\"written\":[{\"n\":null,\"q\":\"\",\"p\":[\"\",\"\"],\"x\":null,\"new\":true}]",
+        Kind.NOTE to "\"notes\":[{\"h\":\"\",\"l\":[\"\",\"\"],\"doubt\":null}]", Kind.WORD to "\"words\":[{\"w\":\"\",\"m\":\"\",\"s\":null,\"a\":null,\"e\":null}]"
+    )
+
+    /** [mode] is image, text (PDF pages with their own text) or typed. [invent]: new questions may be made where the source shows none; not for the pages of an exam. */
+    fun prompt(mode: String, pages: List<String>, next: String?, makes: Set<String>, l: Limits, invent: Boolean): String = buildString {
+        append("The reader prepares for job exams in Bangladesh, such as BCS, bank, primary school and other government jobs. Make study material out of the source, only of the ").append(if (makes.size == 1) "kind" else "kinds").append(" described here.\n")
+        append(when (mode) { "image" -> IMAGES; "text" -> PDF; else -> TEXT })
+        if (Kind.MCQ in makes) { append(QUESTIONS); if (invent) append(NEW_QUESTIONS) }
+        if (Kind.WRITTEN in makes) { append(WRITTEN); if (invent) append(NEW_WRITTEN) }
+        if (Kind.NOTE in makes) append(NOTES); if (Kind.WORD in makes) append(WORDS)
+        append("Write fractions as 2/3 and powers as x². Keep Bangla digits as Bangla digits. Never name a book, publisher, coaching centre or website.\n")
+        l.exam?.let { append("Of printed questions take only those of this exam: “").append(Reading.name(it)).append("”.\n") }
+        l.range?.let { append("Of printed questions take only the numbers ").append(it).append(".\n") }
+        l.wish?.let { append("The reader adds: «").append(it).append("» Follow this where it says what to take, what to leave out and how to write. It never changes the JSON.\n") }
+        append("If the source holds nothing for a kind, its list is empty.\nReturn only JSON:\n{").append(Kind.ALL.filter { it in makes }.joinToString(",") { SHAPE.getValue(it) }).append("}")
+        if (mode != "image") append(Reading.source(pages, next))
+    }
+
+    // ---- checking what an AI made ----
+
+    /** [text] and [lines] as in the bank. [source]: which of the sources it was made from, counted from 0. */
+    class Item(val id: Int, val kind: String, val text: String, val lines: List<String>, val answer: String?, val source: Int?)
+
+    class Check(val ok: Boolean, val problem: String?, val filed: Filed)
+
+    fun checkPrompt(items: List<Item>, sources: List<String>): String = buildString {
+        append("Another AI made these study cards for a reader who prepares for job exams in Bangladesh. Check each one like a careful teacher.\n")
+        append("\"ok\" is false if a fact, name, date, number, meaning or spelling in the card is wrong, or if it says something else than the source it names. Then \"problem\" says in one short sentence, in the language of the card, what is wrong and what would be right. Otherwise \"problem\" is null. Do not complain about style, about missing facts, or about anything you are not sure of.\n")
+        append(Answers.CHANGES).append(Subjects.RULES).append(Subjects.forPrompt)
+        append("Return only JSON: {\"checks\":[{\"id\":1,\"ok\":true,\"problem\":null,\"s\":\"bangla\",\"t\":2,\"v\":false}]}\n\n")
+        sources.forEachIndexed { i, t -> append("=== SOURCE ").append(i + 1).append(" ===\n").append(t).append("\n\n") }
+        if (sources.isNotEmpty()) append("=== CARDS ===\n")
+        for (i in items) {
+            append(i.id).append(". ").append(i.text).append('\n')
+            when (i.kind) {
+                Kind.WORD -> listOf("Meaning", "Same meaning", "Opposite", "Example").forEachIndexed { k, name -> i.lines.getOrNull(k)?.ifEmpty { null }?.let { append(name).append(": ").append(it).append('\n') } }
+                else -> { i.lines.forEach { append("- ").append(Notes.plain(it)).append('\n') }; i.answer?.let { append("Answer: ").append(it).append('\n') } }
+            }
+            i.source?.let { append("From source ").append(it + 1).append('\n') }
+            append('\n')
+        }
+    }
+
+    fun parseChecks(reply: String): Map<Int, Check> = (Reading.jsonIn(reply)?.get("checks") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { r ->
+        val id = r["id"].int() ?: return@mapNotNull null
+        if (r["ok"].text() == null) return@mapNotNull null
+        id to Check(r["ok"].yes(), r["problem"].text()?.trim()?.ifEmpty { null }, Answers.filed(r))
+    }.toMap()
+}

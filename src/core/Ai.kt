@@ -11,7 +11,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Base64
 
-enum class Trouble { NO_KEY, BAD_KEY, DAILY_LIMIT, BUSY, NO_MODEL, NO_CREDIT, NETWORK, BUDGET, STOPPED, OTHER }
+enum class Trouble { NO_KEY, BAD_KEY, DAILY_LIMIT, BUSY, NO_MODEL, NO_CREDIT, NETWORK, BUDGET, STOPPED, PHONE, OTHER }
 
 class AiTrouble(val kind: Trouble, message: String) : Exception(message)
 

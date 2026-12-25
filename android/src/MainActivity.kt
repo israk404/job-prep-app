@@ -1,6 +1,5 @@
 package com.israk.jobprep
 
-import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
@@ -29,14 +28,11 @@ import android.view.View
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
-import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
+import com.israk.jobprep.core.Diary
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -45,12 +41,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.io.ByteArrayInputStream
-import java.io.File
-import java.io.InputStream
 import java.util.concurrent.Executors
-
-private const val HOME = "https://jobprep.local/"
 
 class MainActivity : Activity() {
     private val app get() = application as App
@@ -92,7 +83,7 @@ class MainActivity : Activity() {
             textZoom = (100 * resources.configuration.fontScale).toInt().coerceIn(85, 150)
         }
         web.addJavascriptInterface(Bridge(), "Phone")
-        web.setWebViewClient(Pages())
+        web.setWebViewClient(AppPages(app, ::gone))
         web.setWebChromeClient(Chrome())
         web.loadUrl(HOME + "index.html")
         app.lastCrash()?.let { report(if (it.startsWith("In the background")) "Something in the background failed" else "Job Prep closed by itself last time", it) }
@@ -117,15 +108,16 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        app.inFront = true
+        app.inFront = true; app.diary.add("app on the screen")
         Nudger.quiet(app)
+        workers.execute { try { app.resume() } catch (e: Exception) { app.note(e) } }
         if (away && ready && goingTo == null) web.evaluateJavascript("window.phoneBackAgain && phoneBackAgain()", null)
         away = false
     }
 
     override fun onStop() {
         super.onStop()
-        app.inFront = false; away = true
+        app.inFront = false; away = true; app.diary.add("app left")
         workers.execute { try { Nudger.refresh(app) } catch (e: Exception) { app.note(e) } }
     }
 
@@ -137,6 +129,14 @@ class MainActivity : Activity() {
     private fun webViewVersion(): String = listOf("com.google.android.webview", "com.android.chrome", "com.android.webview").firstNotNullOfOrNull { p ->
         try { packageManager.getPackageInfo(p, 0).versionName } catch (e: PackageManager.NameNotFoundException) { null }
     } ?: "unknown"
+
+    /** What the phone allows and what the app did lately, for whoever looks after the app. No questions and no keys. */
+    private fun state(): String {
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return listOf("Job Prep ${packageManager.getPackageInfo(packageName, 0).versionName}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.DISPLAY}, WebView ${webViewVersion()}",
+            "Notices: ${mayNotify()}. No battery limit: ${power.isIgnoringBatteryOptimizations(packageName)}. Power saving: ${power.isPowerSaveMode}. Over other apps: ${Settings.canDrawOverlays(this)}.",
+            Diary.clean(app.api.answer("status", "{}")), app.diary.last(120)).joinToString("\n\n")
+    }
 
     private fun report(title: String, text: String) {
         AlertDialog.Builder(this).setTitle(title).setMessage(text)
@@ -219,6 +219,7 @@ class MainActivity : Activity() {
                     "pinWidget" -> { AppWidgetManager::class.java.getMethod("requestPinAppWidget", ComponentName::class.java, Bundle::class.java, PendingIntent::class.java).invoke(AppWidgetManager.getInstance(this@MainActivity), ComponentName(this@MainActivity, DayWidget::class.java), null, null); ok(id, JsonNull) }
                     "askAi" -> ok(id, JsonPrimitive(askAi(word(args, "app").orEmpty(), word(args, "text").orEmpty(), word(args, "image")?.let { Base64.decode(it, Base64.DEFAULT) })))
                     "copy" -> { copy(word(args, "text").orEmpty()); ok(id, JsonNull) }
+                    "report" -> workers.execute { try { val t = state(); runOnUiThread { copy(t) }; ok(id, JsonNull) } catch (e: Exception) { failed(id, e.message ?: "The report could not be made.") } }
                     "paste" -> ok(id, JsonPrimitive(clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()))
                     "backupState" -> ok(id, buildJsonObject { put("google", JsonPrimitive(phoneBackup())); put("folder", JsonPrimitive(app.folder?.let { "your folder “" + ChosenFolder.title(it) + "”" } ?: "Download, Job Prep")) })
                     "sendBackup" -> workers.execute {
@@ -333,39 +334,12 @@ class MainActivity : Activity() {
 
     // ---- the web view ----
 
-    private inner class Pages : WebViewClient() {
-        private val types = mapOf("html" to "text/html", "js" to "text/javascript", "mjs" to "text/javascript", "css" to "text/css", "wasm" to "application/wasm", "woff2" to "font/woff2", "jpg" to "image/jpeg", "jpeg" to "image/jpeg", "png" to "image/png", "webp" to "image/webp", "pdf" to "application/pdf")
-
-        /** Everything the screens load comes from the app itself. Nothing is fetched from the internet here. */
-        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-            val url = request.url
-            if (url.scheme == "blob" || url.scheme == "data") return null
-            val path = url.path.orEmpty().trimStart('/')
-            val body: InputStream? = if (url.host != "jobprep.local") null else try {
-                when {
-                    path.startsWith("pictures/") -> app.pictures.file(path).takeIf(File::isFile)?.inputStream()
-                    path.startsWith("papers/") -> app.papers.file(path).takeIf(File::isFile)?.inputStream()
-                    path.startsWith("inbox/") -> app.inbox.file(path).takeIf(File::isFile)?.inputStream()
-                    path.contains("..") -> null
-                    else -> assets.open("web/$path")
-                }
-            } catch (e: java.io.IOException) { null }
-            val type = types[path.substringAfterLast('.', "").lowercase()] ?: "application/octet-stream"
-            return if (body == null) WebResourceResponse("text/plain", "utf-8", 404, "Not found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-            else WebResourceResponse(type, if (type.startsWith("text/")) "utf-8" else null, 200, "OK", mapOf("Cache-Control" to "no-store"), body)
-        }
-
-        @Deprecated("Needed for Android 8 to 14 alike")
-        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = !url.startsWith(HOME)
-
-        /** Called by Android 8 and later when the web view runs out of memory. Without this the whole app would close. */
-        @Suppress("unused")
-        fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            chosen = null
-            AlertDialog.Builder(this@MainActivity).setTitle("The screens stopped").setMessage("The phone may have run out of memory. Your questions are safe. Try fewer or smaller files at a time.")
-                .setPositiveButton("Open again") { _, _ -> recreate() }.setCancelable(false).show()
-            return true
-        }
+    /** The screens ran out of memory. */
+    private fun gone() {
+        chosen = null
+        if (isFinishing || isDestroyed) return
+        AlertDialog.Builder(this).setTitle("The screens stopped").setMessage("The phone may have run out of memory. Your questions are safe, and the work goes on.")
+            .setPositiveButton("Open again") { _, _ -> recreate() }.setCancelable(false).show()
     }
 
     private inner class Chrome : WebChromeClient() {

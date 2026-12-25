@@ -3,13 +3,28 @@ package com.israk.jobprep.core
 import kotlinx.serialization.json.*
 import java.time.Instant
 
-data class Page(val id: Long, val batch: Long, val file: Long, val no: Int, val part: Int, val mode: String, val text: String, val whole: Boolean, val images: Int, val state: String, val next: String?)
+data class Page(val id: Long, val batch: Long, val file: Long, val no: Int, val part: Int, val mode: String, val text: String, val whole: Boolean, val images: Int, val state: String, val next: String?, val limits: Boolean = true) {
+    /** The letters come from the file or the person, not from a picture. */
+    val exact get() = mode != "image"
+}
+
+/** What the person wanted from some pages. */
+data class Batch(val id: Long, val makes: Set<String>, val way: String, val exam: ExamHeading?, val single: Boolean, val low: Int?, val high: Int?, val wish: String?) {
+    companion object {
+        /** The pages name their exams; all of one exam; not from an exam. */
+        const val FIND = "find"; const val ONE = "one"; const val NONE = "none"
+    }
+    /** True when new questions, notes or words are made out of a text, and not only printed questions copied. */
+    val making get() = way == NONE || makes.any { it in Kind.CARDS }
+    /** [page] false: the person wants back what was left out, so nothing is left out any more. */
+    fun limits(page: Boolean) = if (!page) Limits() else Limits(exam.takeIf { single && way == ONE }, low, high, wish)
+}
 
 data class Question(
     val id: Long, val kind: String, val text: String, val options: List<String>, val answer: Int?, val printed: PrintedKey, val status: Status,
     val note: String?, val explanation: String?, val source: String?, val old: String?, val subject: String?, val topic: String?,
     val picture: Boolean, val doubt: String?, val checked: Boolean, val similarTo: Long?, val pageId: Long?,
-    val review: Int, val place: String?, val more: String?, val changes: Boolean?, val fresh: Long?, val mine: Boolean
+    val review: Int, val place: String?, val more: String?, val changes: Boolean?, val fresh: Long?, val mine: Boolean, val made: Boolean
 )
 
 data class Exam(val id: Long, val heading: ExamHeading, val named: Boolean)
@@ -40,7 +55,7 @@ class Store(val db: Db, val now: () -> Instant) {
     @Volatile var finder: Finder = load()
         private set
 
-    private fun load() = Finder().also { f -> db.query("SELECT id, text, options FROM question") { Stored(it.long(0), it.text(1)!!, unpack(it.text(2))) }.forEach(f::put) }
+    private fun load() = Finder().also { f -> db.query("SELECT id, text, options FROM question WHERE kind IN ('mcq', 'written')") { Stored(it.long(0), it.text(1)!!, unpack(it.text(2))) }.forEach(f::put) }
 
     /** Call after stored questions were replaced. */
     fun refresh() { finder = load(); lastId = 0 }
@@ -58,13 +73,13 @@ class Store(val db: Db, val now: () -> Instant) {
         const val WAITING = 0
         const val APPROVED = 1
         const val REJECTED = 2
-        private const val PAGE = "SELECT id, batch_id, file_id, no, part, mode, text, whole, images, state, next FROM page"
-        private const val QUESTION = "SELECT q.id, q.kind, q.text, q.options, q.answer, q.printed, q.status, q.note, q.explanation, q.source, q.old_explanation, q.subject, q.topic, q.picture, q.doubt, q.checked, q.similar_to, q.page_id, q.review, q.place, q.more, q.changes, q.fresh, q.mine FROM question q"
-        private fun page(r: Row) = Page(r.long(0), r.long(1), r.long(2), r.int(3), r.int(4), r.text(5)!!, r.text(6)!!, r.int(7) == 1, r.int(8), r.text(9)!!, r.text(10))
+        private const val PAGE = "SELECT id, batch_id, file_id, no, part, mode, text, whole, images, state, next, limits FROM page"
+        private const val QUESTION = "SELECT q.id, q.kind, q.text, q.options, q.answer, q.printed, q.status, q.note, q.explanation, q.source, q.old_explanation, q.subject, q.topic, q.picture, q.doubt, q.checked, q.similar_to, q.page_id, q.review, q.place, q.more, q.changes, q.fresh, q.mine, q.made FROM question q"
+        private fun page(r: Row) = Page(r.long(0), r.long(1), r.long(2), r.int(3), r.int(4), r.text(5)!!, r.text(6)!!, r.int(7) == 1, r.int(8), r.text(9)!!, r.text(10), r.int(11) == 1)
         private fun question(r: Row) = Question(
             r.long(0), r.text(1)!!, r.text(2)!!, unpack(r.text(3)), r.intOrNull(4), unpackKey(r.text(5)), Status.valueOf(r.text(6)!!), r.text(7), r.text(8), r.text(9), r.text(10),
             r.text(11), r.text(12), r.int(13) == 1, r.text(14), r.int(15) == 1, if (r.isNull(16)) null else r.long(16), if (r.isNull(17)) null else r.long(17), r.int(18), r.text(19), r.text(20),
-            r.intOrNull(21)?.let { it == 1 }, if (r.isNull(22)) null else r.long(22), r.int(23) == 1
+            r.intOrNull(21)?.let { it == 1 }, if (r.isNull(22)) null else r.long(22), r.int(23) == 1, r.int(24) == 1
         )
     }
 
@@ -75,6 +90,10 @@ class Store(val db: Db, val now: () -> Instant) {
     fun questions(where: String, vararg args: Any?): List<Question> = db.query("$QUESTION $where", *args, map = ::question)
     fun question(id: Long): Question? = questions("WHERE q.id = ?", id).firstOrNull()
 
+    fun batch(id: Long): Batch = db.one("SELECT id, makes, way, exam, single, low, high, wish FROM batch WHERE id = ?", id) { r ->
+        Batch(r.long(0), r.text(1)?.split(',')?.toSet() ?: Kind.QUESTIONS, r.text(2)!!, r.text(3)?.let(Reading::jsonIn)?.let(Reading::heading), r.int(4) == 1, r.intOrNull(5), r.intOrNull(6), r.text(7))
+    } ?: Batch(id, Kind.QUESTIONS, Batch.FIND, null, false, null, null, null)
+
     fun exams(): List<Exam> = db.query("SELECT id, name, post, year, named FROM exam ORDER BY id") {
         Exam(it.long(0), ExamHeading(it.text(1)!!, it.text(2), it.intOrNull(3)), it.int(4) == 1)
     }
@@ -83,11 +102,14 @@ class Store(val db: Db, val now: () -> Instant) {
     fun examFor(h: ExamHeading): Long = exams().firstOrNull { it.named && Exams.sameExam(it.heading, h) }?.also { if (it.heading.year == null && h.year != null) db.run("UPDATE exam SET year = ? WHERE id = ?", h.year, it.id) }?.id
         ?: db.insert("INSERT INTO exam(name, post, year, named, created) VALUES(?,?,?,1,?)", h.name, h.post, h.year, time)
 
+    /** The exam the person chose or wrote: only the very same name counts as stored. */
+    fun examNamed(h: ExamHeading): Long = exams().firstOrNull { it.named && Exams.exactly(it.heading, h) }?.id ?: db.insert("INSERT INTO exam(name, post, year, named, created) VALUES(?,?,?,1,?)", h.name, h.post, h.year, time)
+
     fun unnamedExam(): Long = db.insert("INSERT INTO exam(name, named, created) VALUES('', 0, ?)", time)
 
     /** Gives an unnamed exam its name. If that exam is already stored, the two become one. */
     fun nameExam(id: Long, h: ExamHeading) {
-        val same = exams().firstOrNull { it.id != id && it.named && Exams.sameExam(it.heading, h) }
+        val same = exams().firstOrNull { it.id != id && it.named && Exams.exactly(it.heading, h) }
         db.together {
             if (same != null) {
                 db.run("UPDATE seen SET exam_id = ? WHERE exam_id = ?", same.id, id)
@@ -98,17 +120,18 @@ class Store(val db: Db, val now: () -> Instant) {
 
     sealed interface Added { val id: Long; data class New(override val id: Long) : Added; data class Known(override val id: Long, val filled: Boolean) : Added }
 
-    /** Adds a question unless the very same one is stored. A stored one only gets what it was missing. */
-    fun add(q: ReadQuestion, page: Page, doubt: String?, unsure: String?): Added = db.together {
-        val options = q.options
+    /** Adds a question unless the very same one is stored. A stored one only gets what it was missing. [exam]: known when the person named it. */
+    fun add(q: ReadQuestion, page: Page, doubt: String?, unsure: String?, exam: Long? = null): Added = db.together {
+        val options = if (q.written) q.points else q.options
         val complete = q.written || Answers.isComplete(q.question, options)
         val twin = sameSpot(q, page) ?: finder.find(q.question, options)
         val match = twin?.second
         if (twin != null && (match == QuestionMatch.SAME)) {
             val old = question(twin.first.id)!!
+            // What an AI made never changes a question that came from a source.
             val betterText = old.status == Status.INCOMPLETE && complete
-            val newKey = old.printed == PrintedKey.Missing && q.key != PrintedKey.Missing
-            val newWhy = old.source != "printed" && old.source != "user" && q.explanation != null
+            val newKey = !q.made && old.printed == PrintedKey.Missing && q.key != PrintedKey.Missing
+            val newWhy = !q.made && old.source != "printed" && old.source != "user" && q.explanation != null
             if (betterText) {
                 db.run("UPDATE question SET text = ?, options = ?, status = ?, checked = 0 WHERE id = ?", q.question, options.packed(), Status.NEEDS_REVIEW.name, old.id)
                 finder.put(Stored(old.id, q.question, options))
@@ -116,20 +139,52 @@ class Store(val db: Db, val now: () -> Instant) {
             if (newKey) db.run("UPDATE question SET printed = ?, answer = ?, checked = 0 WHERE id = ?", q.key.packed(), (q.key as? PrintedKey.Option)?.index, old.id)
             if (newWhy) db.run("UPDATE question SET explanation = ?, source = 'printed', checked = 0 WHERE id = ?", q.explanation, old.id)
             if ((betterText || newKey || newWhy) && old.review == APPROVED) db.run("UPDATE question SET review = 0 WHERE id = ?", old.id)
-            see(old.id, page.id, q.number)
+            see(old.id, page.id, q.number, exam)
             return@together Added.Known(old.id, betterText || newKey || newWhy)
         }
         val status = if (!complete) Status.INCOMPLETE else Status.NEEDS_REVIEW
         val note = if (!complete) "Part of this question is missing on the page." else if (unsure != null) "Two readings of this question differ. Check the wording." else null
+        // A copied written question has nothing to check yet. One that an AI made is looked at by another AI.
+        val done = !complete || (q.written && !q.made)
+        val id = keep(if (q.written) Kind.WRITTEN else Kind.MCQ, q.question, options, page, (q.key as? PrintedKey.Option)?.index?.takeIf { it < options.size && !q.written }, q.key.packed(), status, note, q.explanation, if (q.made) "ai" else "printed", q.needsPicture, unsure ?: doubt, done, if (match == QuestionMatch.RELATED) twin.first.id else null, q.made)
+        finder.put(Stored(id, q.question, options))
+        see(id, page.id, q.number, exam)
+        Added.New(id)
+    }
+
+    private fun keep(kind: String, text: String, options: List<String>, page: Page, answer: Int? = null, printed: String? = null, status: Status = Status.NEEDS_REVIEW, note: String? = null, explanation: String? = null, source: String? = null, picture: Boolean = false, doubt: String? = null, checked: Boolean = false, similar: Long? = null, made: Boolean = true): Long {
         val id = freshId()
         db.run(
-            "INSERT INTO question(id, kind, text, options, answer, printed, status, note, explanation, source, picture, doubt, checked, similar_to, page_id, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            id, if (q.written) "written" else "mcq", q.question, options.packed(), (q.key as? PrintedKey.Option)?.index?.takeIf { it < options.size }, q.key.packed(), status.name, note,
-            q.explanation, q.explanation?.let { "printed" }, if (q.needsPicture) 1 else 0, unsure ?: doubt, if (complete && !q.written) 0 else 1,
-            if (match == QuestionMatch.RELATED) twin.first.id else null, page.id, time
+            "INSERT INTO question(id, kind, text, options, answer, printed, status, note, explanation, source, picture, doubt, checked, similar_to, page_id, created, made) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            id, kind, text, options.packed(), answer, printed, status.name, note, explanation, source.takeIf { explanation != null }, if (picture) 1 else 0, doubt, if (checked) 1 else 0, similar, page.id, time, if (made) 1 else 0
         )
-        finder.put(Stored(id, q.question, options))
-        see(id, page.id, q.number)
+        return id
+    }
+
+    /** Notes and words with the same heading or word. There are few enough to look through. */
+    private fun cards(kind: String, text: String): List<Question> { val k = BanglaText.key(text); return db.query("SELECT id, text FROM question WHERE kind = ?", kind) { it.long(0) to it.text(1)!! }.filter { BanglaText.key(it.second) == k }.mapNotNull { question(it.first) } }
+
+    /** Adds a note, unless one with the same heading already says the same. */
+    fun add(n: ReadNote, page: Page): Added = db.together {
+        val mine = BanglaText.grams(n.lines.joinToString(" "), 3)
+        cards(Kind.NOTE, n.title).firstOrNull { Repeats.similarity(BanglaText.grams(it.options.joinToString(" "), 3), mine) >= 0.8 }?.let { see(it.id, page.id, null, null); return@together Added.Known(it.id, false) }
+        val id = keep(Kind.NOTE, n.title, n.lines, page, note = n.doubt)
+        see(id, page.id, null, null)
+        Added.New(id)
+    }
+
+    /** Adds a word. One that is there already only gets what it was missing. */
+    fun add(w: ReadWord, page: Page): Added = db.together {
+        val lines = listOf(w.meaning, w.same.orEmpty(), w.opposite.orEmpty(), w.example.orEmpty())
+        cards(Kind.WORD, w.word).firstOrNull()?.let { old ->
+            val filled = List(4) { i -> old.options.getOrNull(i).orEmpty().ifEmpty { lines[i] } }
+            // A word the person has approved is not changed behind their back.
+            val more = old.review == WAITING && filled != old.options
+            if (more) db.run("UPDATE question SET options = ?, checked = 0 WHERE id = ?", filled.packed(), old.id)
+            see(old.id, page.id, null, null); return@together Added.Known(old.id, more)
+        }
+        val id = keep(Kind.WORD, w.word, lines, page)
+        see(id, page.id, null, null)
         Added.New(id)
     }
 
@@ -144,8 +199,10 @@ class Store(val db: Db, val now: () -> Instant) {
         return near.firstOrNull { Repeats.similarity(BanglaText.grams(it.text, 3), g) >= 0.8 }?.let { it to QuestionMatch.SAME }
     }
 
-    private fun see(question: Long, page: Long, number: Int?) =
-        db.run("INSERT OR IGNORE INTO seen(question_id, exam_id, page_id, number) VALUES(?, NULL, ?, ?)", question, page, number)
+    private fun see(question: Long, page: Long, number: Int?, exam: Long?) {
+        db.run("INSERT OR IGNORE INTO seen(question_id, exam_id, page_id, number) VALUES(?, ?, ?, ?)", question, exam, page, number)
+        if (exam != null) db.run("UPDATE seen SET exam_id = ? WHERE question_id = ? AND page_id = ? AND exam_id IS NULL", exam, question, page)
+    }
 
     fun delete(id: Long) = db.together {
         db.run("DELETE FROM seen WHERE question_id = ?", id)
@@ -162,7 +219,7 @@ class Store(val db: Db, val now: () -> Instant) {
     fun locate(page: Long) {
         val lines = Place.unpackLines(db.one("SELECT lines FROM page WHERE id = ?", page) { it.text(0) })
         if (lines.isEmpty()) return
-        val here = questions("WHERE q.page_id = ? ORDER BY (SELECT MIN(number) FROM seen s WHERE s.question_id = q.id AND s.page_id = q.page_id), q.id", page)
+        val here = questions("WHERE q.page_id = ? AND q.made = 0 ORDER BY (SELECT MIN(number) FROM seen s WHERE s.question_id = q.id AND s.page_id = q.page_id), q.id", page)
         val spots = LinkedHashMap(here.associate { it.id to Place.find(it.text, it.options, lines) })
         here.forEachIndexed { i, q -> if (spots.getValue(q.id).isEmpty()) spots[q.id] = Place.between(here.getOrNull(i - 1)?.let { spots.getValue(it.id).lastOrNull() }, here.getOrNull(i + 1)?.let { spots.getValue(it.id).firstOrNull() }) }
         val reasons = Place.explanations(spots, lines)

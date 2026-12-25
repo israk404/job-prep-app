@@ -1,5 +1,5 @@
 // Small helpers shared by all screens.
-import { api } from './phone.js';
+import { api, device } from './phone.js';
 
 export const LETTERS = 'কখগঘঙচছজ';
 export const STATE = { VERIFIED: 'Verified', AI_ANSWER: 'AI answer', NEEDS_REVIEW: 'AIs differ', INCOMPLETE: 'Part missing', NO_CORRECT_OPTION: 'No right option', WAITING: 'Not checked yet' };
@@ -102,6 +102,14 @@ export const longOptions = o => o.some(x => x.length > 17);
 export const letters = (options, right) => h('ul.opts' + (longOptions(options) ? '.long' : ''), options.map((x, i) => h('li.opt' + (i === right ? '.right' : ''), h('span.dot', LETTERS[i] ?? '?'), h('span', x || '(missing)'))));
 export const stateOf = q => q.checked || q.kind === 'written' ? q.status : 'WAITING';
 
+export const KIND = { mcq: 'MCQ', written: 'Written question', note: 'Note', word: 'Word' };
+export const PARTS = ['Meaning', 'Same meaning', 'Opposite', 'Example'];
+/** The line of a note as pieces: [text, hidden]. */
+export const pieces = line => line.split(/(\[\[.+?\]\])/).filter(Boolean).map(x => x.startsWith('[[') && x.endsWith(']]') ? [x.slice(2, -2), true] : [x, false]);
+export const plain = line => line.replace(/\[\[|\]\]/g, '');
+/** A note or word in short, for lists. */
+export const brief = q => q.kind === 'word' ? q.options[0] ?? '' : q.options.map(plain).join(' ');
+
 /** Underlines words that no other reading could confirm: strongly when the word list does not know them either. */
 export function doubtful(text, words, unknown = words) {
   if (!words?.length) return [text];
@@ -114,42 +122,56 @@ export function differences(text, other) {
   return text.normalize('NFC').split(/([\s,.;:?!।()‘’'"–-]+)/).map(w => w.trim() && !/^[\s,.;:?!।()‘’'"–-]+$/.test(w) && !words.has(w) ? h('mark', w) : w);
 }
 
-// ---- the import's progress, shown on several screens ----
+// ---- the work in the background, shown on several screens ----
 
-const NAME = { 'Reading pages': 'pages', 'Reading pictures again': 'questions', 'Checking answers': 'questions', 'Sorting by subject': 'questions' };
-const open = j => [j.queued && `${count(j.queued, 'page')} to read`, j.looks && `${count(j.looks, 'picture')} to read again`, j.unchecked && `${count(j.unchecked, 'question')} to check`, j.unsorted && `${count(j.unsorted, 'question')} without a subject`].filter(Boolean).join(', ');
+const NAME = { 'Reading pages': 'pages', 'Getting pages ready': 'pages', 'Reading pictures again': 'questions', 'Checking answers': 'questions', 'Checking notes and words': 'cards', 'Sorting by subject': 'questions' };
+/** What still waits, in one line. */
+const open = j => [j.phone + j.queued > 0 && `${count(j.phone + j.queued, 'page')} to read`, j.looks && `${count(j.looks, 'picture')} to read again`, j.unchecked && `${count(j.unchecked, 'answer')} to check`, j.unsorted && `${count(j.unsorted, 'question')} without a subject`].filter(Boolean).join(', ');
+const waits = j => j.phone || j.queued || j.unchecked || j.looks || j.unsorted;
 /** A finished run is shown until it was closed, or until the person went on with the review. */
 const sign = j => [j.added, j.known, j.message, j.next?.id, j.next?.left].join();
 let latest = '', closed = '';
 addEventListener('desk', () => { closed = latest; });
-/** True when the AI has something to do, or just did something worth showing. */
-export const busy = j => j.running || j.queued || j.looks || j.unchecked || j.unsorted || !!j.stage && sign(j) !== closed;
+/** True when there is something to do, or something was just done that is worth showing. */
+export const busy = j => j.running || waits(j) || !!j.stage && sign(j) !== closed;
+/** Nothing more to say than how much is new, which the Review screen shows anyway. */
+export const plainEnd = j => !j.running && !waits(j) && !j.message && !j.next;
 let watching = null, pausing = false;
+/** Asked once for each start of the app: may the phone keep the work alive while it sleeps? */
+let battery = null;
+const mayRun = async () => { battery ??= (await device('helpers'))?.battery ?? true; return battery; };
+
 /** A block that follows the running work. done() is called once it ends. */
 export function jobCard(first, done) {
-  const box = h('section.job');
-  const go = label => btn(label, act(async () => { draw(await api('start')); follow(); }));
+  const box = h('section.job'), hint = h('div');
+  const go = (label, cls = '') => btn(label, act(async () => { draw(await api('start')); follow(); }), cls);
+  const found = j => (j.added > 0 || j.known > 0) && h('p', [j.added > 0 && `${j.added.toLocaleString('en')} new`, j.known > 0 && `${j.known.toLocaleString('en')} already in your bank`].filter(Boolean).join(', '));
+  const running = j => [
+    h('div.row', h('h3', j.resting ? j.stage : j.stage === 'Starting' ? 'Starting…' : j.stage), !j.resting && j.total > 0 && h('span.soft.num', `${j.done} of ${j.total}`)),
+    !j.resting && j.total > 0 && h('div.meter', { role: 'img', 'aria-label': `${j.done} of ${j.total} ${NAME[j.stage] ?? ''}` }, h('i', { style: `width:${Math.max(2, 100 * j.done / j.total)}%` })),
+    found(j), h('p.soft.small', j.resting ? 'It goes on by itself. You can close the app.' : 'You can close the app. A notice tells you when it is ready.'), hint,
+    btn(pausing ? 'Pausing after this step…' : 'Pause', act(async () => { pausing = true; draw(await api('pause')); }), '', { disabled: pausing })];
+  const ended = (j, left) => [
+    h('div.row', h('h3', left ? j.stage === 'Paused' ? 'Paused' : j.trouble === 'DAILY_LIMIT' ? 'Done for today' : j.stage === 'Stopped' ? 'Stopped' : 'Work is waiting' : 'Ready'), !left && btn('✕', () => { closed = sign(j); box.remove(); }, 'plain', { 'aria-label': 'Close' })),
+    left > 0 && h('p.soft', open(j)), found(j), !left && !j.added && !j.known && !j.message && h('p', j.undecided > 0 ? 'Nothing was read: you may have these pages already.' : 'There was nothing new.'), j.message && h('p', { style: 'white-space:pre-line' }, j.message),
+    j.trouble === 'DAILY_LIMIT' && j.again && h('p.soft', `It goes on by itself ${when(j.again)}.`),
+    j.trouble === 'NO_MODEL' ? h('div.actions', btn('Update the AI models', () => location.hash = 'settings/aiupdate', 'main'), left ? go('Try again') : null)
+      : ['NO_KEY', 'BAD_KEY'].includes(j.trouble) ? h('div.actions', btn('Open AI keys', () => location.hash = 'settings/ai', 'main'), left ? go('Try again') : null)
+      : left ? go(j.trouble === 'DAILY_LIMIT' ? 'Try now' : 'Continue', j.trouble === 'DAILY_LIMIT' ? '' : 'main') : null,
+    !left && j.added > 0 && !location.hash.startsWith('#review') && btn('Review them', () => location.hash = 'review', 'main'),
+    !left && j.next && h('div', { style: 'margin-top:10px' }, h('p.soft', `${j.next.name} has ${count(j.next.left, 'page')} left.`), btn('Do the next pages', () => location.hash = 'pdf/' + j.next.id))];
   const draw = j => {
-    const left = j.queued || j.unchecked || j.looks || j.unsorted;
+    const left = waits(j);
     latest = j.running ? '' : sign(j);
     if (!j.running) pausing = false;
-    if (!j.running && left && !j.message && !j.added && !j.known) return box.replaceChildren(h('div.row', h('span.soft', open(j)), go(j.queued || j.unchecked || j.looks ? 'Start the AI' : 'Sort them')));
-    box.replaceChildren(...[
-      h('div.row', h('h3', j.running ? j.stage : left ? j.stage === 'Paused' ? 'Paused' : 'Work is waiting' : 'Finished'), !j.running && !left && btn('✕', () => { closed = sign(j); box.remove(); }, 'plain', { 'aria-label': 'Close' })),
-      j.running && j.total > 0 && h('div.meter', h('i', { style: `width:${100 * j.done / j.total}%` })),
-      j.running && j.total > 0 && h('p.soft.num', `${j.done} of ${j.total} ${NAME[j.stage] ?? ''}`),
-      !j.running && left > 0 && h('p.soft', open(j)),
-      (j.added > 0 || j.known > 0) && h('p', [j.added > 0 && count(j.added, 'new question'), j.known > 0 && `${j.known} already in your bank`].filter(Boolean).join(', ')),
-      j.message && h('p', { style: 'white-space:pre-line' }, j.message),
-      j.running ? btn(pausing ? 'Pausing after this step…' : 'Pause', act(async () => { pausing = true; draw(await api('pause')); }), '', { disabled: pausing })
-        : j.trouble === 'NO_MODEL' ? h('div.actions', btn('Update the AI models', () => location.hash = 'settings/aiupdate', 'main'), left ? go('Try again') : null)
-        : ['NO_KEY', 'BAD_KEY'].includes(j.trouble) ? h('div.actions', btn('Open AI keys', () => location.hash = 'settings/ai', 'main'), left ? go('Try again') : null)
-        : left ? go('Continue') : null,
-      !j.running && !left && j.next && [h('p.soft', `${j.next.name} has ${count(j.next.left, 'page')} left.`), btn('Do the next pages', () => location.hash = 'pdf/' + j.next.id)]
-    ].flat().filter(Boolean));
+    if (!j.running && left && !j.message && !j.added && !j.known) return box.replaceChildren(h('div.row', h('span.soft', open(j)), go(j.phone || j.queued || j.unchecked || j.looks ? 'Start' : 'Sort them')));
+    box.replaceChildren(...(j.running ? running(j) : ended(j, left)).filter(Boolean));
   };
+  // Without this permission some phones stop an app that nobody looks at.
+  const ask = async () => { if (await mayRun() || hint.childNodes.length) return; hint.replaceChildren(h('div.note', h('p.small', h('b', 'So the phone does not stop it: '), 'allow Job Prep to run without a battery limit. On realme also switch it on under Settings, Apps, Auto launch.'), btn('Allow', act(async () => { await device('askBattery'); battery = null; hint.replaceChildren(); })))); };
   async function follow() {
     const me = watching = {};
+    ask().catch(() => {});
     try { while (watching === me) { const j = await api('status'); if (watching !== me) return; draw(j); if (!j.running) { if (box.isConnected) done?.(); return; } await new Promise(r => setTimeout(r, 900)); if (!box.isConnected) return; } } catch (e) { say(e.message); }
   }
   draw(first); if (first.running) setTimeout(follow, 300);

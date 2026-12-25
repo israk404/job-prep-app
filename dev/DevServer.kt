@@ -58,6 +58,13 @@ class PlainKeys : KeyBox {
     override fun set(provider: String, key: String?) { if (key == null) m.remove(provider) else m[provider] = key }
 }
 
+/** Keeps the made-up keys of the test server when it is started again. */
+class FileKeys(private val f: File) : KeyBox {
+    private val m = java.util.Properties().also { p -> if (f.isFile) f.inputStream().use(p::load) }
+    override fun get(provider: String): String? = m.getProperty(provider)
+    override fun set(provider: String, key: String?) { if (key == null) m.remove(provider) else m.setProperty(provider, key); f.outputStream().use { m.store(it, null) } }
+}
+
 /** Puts the app together the way the phone does. */
 fun app(dir: File, ai: String?, now: () -> Instant = { Instant.now() }, keys: KeyBox = PlainKeys(), outside: Shelf? = null): Api {
     dir.mkdirs()
@@ -65,7 +72,8 @@ fun app(dir: File, ai: String?, now: () -> Instant = { Instant.now() }, keys: Ke
     Schema.prepare(db)
     val store = Store(db, now)
     val hosts = if (ai == null) emptyMap() else AiData.KNOWN.map { it.id }.plus("extra").associateWith { if (it.startsWith("gemini")) "$ai/google/" else "$ai/open/$it" }
-    return Api(store, Ai(db, keys, now, hosts, ai == null), keys, Folder(File(dir, "pictures")), Folder(File(dir, "papers")), Keeper(store, Folder(File(dir, "backups")), { outside }, Folder(File(dir, "cloud"))), Words { File("data/bangla-words.txt").readLines() })
+    return Api(store, Ai(db, keys, now, hosts, ai == null), keys, Folder(File(dir, "pictures")), Folder(File(dir, "papers")), Keeper(store, Folder(File(dir, "backups")), { outside }, Folder(File(dir, "cloud"))), Words { File("data/bangla-words.txt").readLines() },
+        if (ai == null) Job.Patience() else Job.Patience(listOf(300), listOf(300), 6, 150_000))
 }
 
 /** Runs the real app in a computer's browser: DevServer <data folder> <web folder> <port> [address of a pretend AI] */
@@ -73,18 +81,19 @@ fun main(a: Array<String>) {
     val dir = File(a[0]); val web = File(a[1]); 
     // For trying out weeks of use: clock.txt holds how many days (or fractions) the clock is ahead.
     val clock = File(dir, "clock.txt")
-    val api = app(dir, a.getOrNull(3), { Instant.now().plusSeconds(((clock.takeIf { it.isFile }?.readText()?.trim()?.toDoubleOrNull() ?: 0.0) * 86400).toLong()) })
+    val api = app(dir, a.getOrNull(3), { Instant.now().plusSeconds(((clock.takeIf { it.isFile }?.readText()?.trim()?.toDoubleOrNull() ?: 0.0) * 86400).toLong()) }, FileKeys(File(dir.also { it.mkdirs() }, "keys.properties")))
     val s = HttpServer.create(InetSocketAddress("127.0.0.1", a[2].toInt()), 0)
     s.executor = Executors.newFixedThreadPool(8)
     fun HttpExchange.send(code: Int, type: String, b: ByteArray) { responseHeaders.add("Content-Type", type); responseHeaders.add("Cache-Control", "no-store"); sendResponseHeaders(code, if (b.isEmpty()) -1 else b.size.toLong()); responseBody.use { it.write(b) } }
     s.createContext("/api/") { x -> x.send(200, "application/json", api.answer(x.requestURI.path.removePrefix("/api/"), x.requestBody.readBytes().toString(Charsets.UTF_8)).toByteArray()) }
     s.createContext("/pictures/") { x -> File(dir, "pictures/" + File(x.requestURI.path).name).let { if (it.isFile) x.send(200, "image/jpeg", it.readBytes()) else x.send(404, "text/plain", ByteArray(0)) } }
-    s.createContext("/papers/") { x -> File(dir, "papers/" + File(x.requestURI.path).name).let { if (it.isFile) x.send(200, "application/pdf", it.readBytes()) else x.send(404, "text/plain", ByteArray(0)) } }
+    s.createContext("/papers/") { x -> File(dir, "papers/" + File(x.requestURI.path).name).let { if (it.isFile) x.send(200, if (it.extension == "pdf") "application/pdf" else "application/octet-stream", it.readBytes()) else x.send(404, "text/plain", ByteArray(0)) } }
     s.createContext("/") { x ->
         val f = File(web, x.requestURI.path.trimStart('/').ifEmpty { "index.html" })
         val type = when (f.extension) { "html" -> "text/html; charset=utf-8"; "js", "mjs" -> "text/javascript; charset=utf-8"; "css" -> "text/css; charset=utf-8"; "wasm" -> "application/wasm"; "svg" -> "image/svg+xml"; "woff2" -> "font/woff2"; else -> "application/octet-stream" }
         if (f.isFile && f.canonicalPath.startsWith(web.canonicalPath)) x.send(200, type, f.readBytes()) else x.send(404, "text/plain", ByteArray(0))
     }
     s.start()
+    api.resume()
     println("ready http://127.0.0.1:${a[2]}/")
 }

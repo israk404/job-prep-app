@@ -1,10 +1,10 @@
 // A learning round: ten questions, one at a time, with the answer explained at once.
 import { api, device } from './phone.js';
-import { h, btn, act, say, count, day, inDays, LETTERS, longOptions, cutting, sheetRow } from './ui.js';
+import { h, btn, act, say, count, day, inDays, KIND, LETTERS, PARTS, longOptions, cutting, pieces, sheetRow } from './ui.js';
 import { readyApp } from './askai.js';
-import { helpRow } from './help.js';
+import { helpRow, cardHelp } from './help.js';
 
-const TITLE = { today: 'Today', more: 'Extra practice', mistakes: 'Your mistakes' };
+const TITLE = { today: 'Today', more: 'Extra practice', mistakes: 'Your mistakes', note: 'Notes', word: 'Words', written: 'Written questions' };
 
 export async function learn(go, kind = 'today', name) {
   document.body.classList.add('focus');
@@ -18,17 +18,60 @@ export async function learn(go, kind = 'today', name) {
     if (i >= row.length) { const t = await api('today'); box.replaceChildren(...[ending(kind, right, first, t)].flat(5).filter(Boolean)); scrollTo(0, 0); return; }
     drawMarks();
     const { q, again } = row[i];
-    box.replaceChildren(question(q, {
+    box.replaceChildren((q.kind === 'mcq' ? question : card)(q, {
       again, answer: async (c, feel, ms) => api('answer', { id: q.id, chosen: c, feel, ms, mode: again ? 'again' : 'session' }),
-      left: (ok, lost) => { if (!again) { row[i].state = ok ? 'good' : 'bad'; if (ok) right++; } drawMarks(); if (lost) row.push({ q: { ...q, ...reshuffle(q) }, state: '', again: true }); },
+      left: (ok, lost) => { if (!again) { row[i].state = ok ? 'good' : 'bad'; if (ok) right++; } drawMarks(); if (lost) row.push({ q: { ...q, ...(q.kind === 'mcq' ? reshuffle(q) : {}) }, state: '', again: true }); },
       gone: () => { row = row.filter((x, k) => k <= i || x.q.id !== q.id); },
-      renewed: () => row.forEach((x, k) => { if (k > i && x.q.id === q.id) x.q = { ...q, ...reshuffle(q) }; }),
+      renewed: () => row.forEach((x, k) => { if (k > i && x.q.id === q.id) x.q = { ...q, ...(q.kind === 'mcq' ? reshuffle(q) : {}) }; }),
       judged: ok => { if (!again && (row[i].state === 'good') !== ok) { row[i].state = ok ? 'good' : 'bad'; right += ok ? 1 : -1; } drawMarks(); },
       next: () => { i++; step(); scrollTo(0, 0); }
     }));
   };
   await step();
   return [h('div.row.roundtop', btn('✕', () => location.hash = 'today', 'plain', { 'aria-label': 'Stop for now' }), marks, h('span.small.soft', name ?? TITLE[kind] ?? '')), box];
+}
+
+/** Notes, words and written questions: the person tries to remember, looks, and says how it went. */
+function card(q, r) {
+  const began = Date.now(), info = [KIND[q.kind], q.topic ?? q.subject].filter(Boolean).join(', '), after = h('div'), foot = h('div.decide'), body = h('div.cardbody');
+  let shown = false, saved = false;
+  const rate = knew => act(async () => {
+    if (saved) return;
+    saved = true;
+    device('tick', { good: knew });
+    try { await r.answer(knew ? 1 : 0, null, Date.now() - began); } catch (e) { saved = false; throw e; }
+    r.left(knew, !knew); r.next();
+  });
+  const reveal = () => {
+    if (shown) return;
+    shown = true;
+    body.querySelectorAll('.blank').forEach(b => { b.classList.add('open'); b.disabled = true; });
+    body.classList.add('open');
+    after.replaceChildren(...[q.changes && h('p.small.soft', `This can change with time.${q.confirmed ? ` You confirmed it on ${day(q.confirmed)}.` : ''}`),
+      q.own && q.kind !== 'word' && h('details.source', h('summary', 'Your text'), h('p', q.own)), ...cardHelp(q, async () => { const n = await api('again', { id: q.id }).catch(() => null); if (!n?.approved) { r.gone(); say('This left your learning for now'); return r.next(); } Object.assign(q, n); r.renewed(); shown = false; draw(); reveal(); })].filter(Boolean));
+    foot.replaceChildren(btn('Not yet', rate(false)), btn('I knew it', rate(true), 'main'));
+  };
+  const draw = () => {
+    after.replaceChildren(); body.className = 'cardbody is-' + q.kind;
+    let open = 0;
+    const show = label => foot.replaceChildren(btn(label, reveal, 'main'));
+    if (q.kind === 'note') {
+      // Each hidden word is a place to fill in; the last tap shows the two buttons.
+      const blanks = [];
+      const lines = q.options.map(l => h('p.line', pieces(l).map(([t, hid]) => { if (!hid) return t; const b = btn(t, () => { b.classList.add('open'); b.disabled = true; if (++open === blanks.length) reveal(); }, 'blank', { 'aria-label': 'Show the hidden word' }); blanks.push(b); return b; })));
+      body.replaceChildren(h('p.ask', q.text), blanks.length ? h('div', lines) : h('div.covered', lines));
+      show(blanks.length > 1 ? 'Show all' : 'Show it');
+    } else if (q.kind === 'word') {
+      const [m, ...rest] = q.options;
+      body.replaceChildren(h('p.word', q.text), h('div.covered', h('p.meaning', m), rest.map((x, i) => x && h('p', h('span.small.soft', PARTS[i + 1] + ': '), x))));
+      show('Show the meaning');
+    } else {
+      body.replaceChildren(...[h('p.ask', q.text), h('div.covered', q.options.length > 0 && h('ul.points', q.options.map(x => h('li', x))), q.explanation && h('p', { style: 'white-space:pre-line' }, q.explanation))].filter(Boolean));
+      show('Show the answer');
+    }
+  };
+  draw();
+  return h('article.ask-card', h('p.small.soft', r.again ? 'Once more' : q.fresh ? `New, ${info.replace(/^./, c => c.toLowerCase())}` : info), body, after, q.exams && h('p.small.soft.asked', 'Asked in ' + q.exams), foot);
 }
 
 /** For the second try in the same round the options stand in a new order, unless they speak about each other. */
@@ -46,7 +89,7 @@ function question(q, r) {
   const began = Date.now();
   let picked = null, saved = null, ms = 0;
   const list = h('div.choices'), after = h('div'), card = h('article.ask-card'), words = h('p.ask');
-  const info = () => [q.subject, q.topic].filter(Boolean).join(' › ');
+  const info = () => [q.subject, q.topic].filter(Boolean).join(' › ') + (q.made ? ', made by AI' : '');
   const write = () => {
     words.textContent = q.text; list.className = 'choices' + (longOptions(q.options) ? ' long' : '');
     list.replaceChildren(...q.options.map((o, k) => btn([h('span.dot', LETTERS[k] ?? '?'), h('span', o)], () => choose(k), 'choice' + (picked === null ? '' : k === q.right ? '.right' : k === picked ? '.wrong' : '.rest'), { disabled: picked !== null })));
@@ -103,7 +146,7 @@ const again = kind => { const to = `#learn/${kind}`; if (location.hash === to) d
 /** The day's plan as rows of an answer sheet. */
 export function rowsOf(t) {
   const row = (label, x, cls = '') => x.target > 0 && h('div.sheetrow' + (x.done >= x.target ? '.full' : '') + cls, h('span', label), sheetRow(x.done, x.target), h('span.num', `${Math.min(x.done, x.target)}/${x.target}`));
-  return [row('Review desk', { done: t.desk.done, target: t.desk.target }), row('Old questions', t.old), row('New questions', t.fresh), t.test.needed && row('Daily test', { done: t.test.done ? t.test.size : 0, target: t.test.size })];
+  return [row('Review desk', { done: t.desk.done, target: t.desk.target }), row('Repeat', t.old), row('New', t.fresh), t.test.needed && row('Daily test', { done: t.test.done ? t.test.size : 0, target: t.test.size })];
 }
 
 function done(kind) {

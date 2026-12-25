@@ -4,7 +4,7 @@ import { h, btn, act, ask, say, count, money, when, day, dateOf, field, filePick
 import { SIZE, sizeOf } from './today.js';
 import { APPS, useApp, handOver } from './askai.js';
 
-const ROLE = { READ: 'Reads the pages', LOOK: 'Reads doubtful questions again', FIRST: 'Solves the questions', SECOND: 'Gives a second opinion', JUDGE: 'Decides when the two differ' };
+const ROLE = { READ: 'Reads the pages', LOOK: 'Reads doubtful questions again', FIRST: 'Solves the questions', SECOND: 'Gives a second opinion', JUDGE: 'Decides when the two differ, writes notes and new questions' };
 const set = (name, value) => api('set', { name, value });
 const back = (to = 'settings') => btn('‹ Back', () => location.hash = to, 'plain back');
 
@@ -22,7 +22,8 @@ async function menu(s) {
     row('AI', s.keys.some(k => k.end) ? `${money(s.spent)} spent this month` : 'No key yet', 'settings/ai'),
     row('Backup', s.lastDrive ? `Google Drive: ${when(s.lastDrive)}` : 'Not saved to Google Drive yet', 'settings/backup'),
     row('Everything this app can do', 'All functions, each with a way to open it', 'features')),
-    h('p.small.soft', { style: 'margin-top:20px' }, 'Job Prep ', (await device('version')) ?? 'on a computer')];
+    h('p.small.soft', { style: 'margin:20px 0 0' }, 'Job Prep ', (await device('version')) ?? 'on a computer'),
+    onPhone && btn('Something does not work? Copy a report', act(async () => { await device('report'); say('Copied. Paste it in your chat with Claude and write what went wrong.'); }), 'plain quiet')];
 }
 const clock = t => { const [a, b] = t.split(':').map(Number); return new Date(2020, 0, 1, a, b).toLocaleTimeString('en', { hour: 'numeric', minute: '2-digit' }); };
 
@@ -32,7 +33,7 @@ function goal(s, again) {
   const size = sizeOf(s.goals), seg = h('div.seg', Object.entries(SIZE).map(([k, [a, b, g]]) => btn([a, h('br'), h('span.small', b)], act(async () => { for (const [n, v] of Object.entries(g)) await set('goal.' + n, String(v)); say(`Daily goal: ${a.toLowerCase()}`); }, again), '', { 'aria-pressed': String(size === k) })));
   const num = (label, name, now) => field(label, h('input', { type: 'number', inputmode: 'numeric', min: 0, max: 300, value: String(now), onchange: act(async e => { await set('goal.' + name, e.target.value); say('Saved'); }) }));
   const pause = [['1', 'Today'], ['3', '3 days'], ['7', '7 days'], ['14', '14 days']];
-  const name = h('input', { value: s.own['exam.name'] ?? '', placeholder: '51st BCS' }), date = h('input', { type: 'date', value: s.own['exam.date'] ?? '' });
+  const name = h('input', { value: s.own['exam.name'] ?? '', placeholder: 'Bank officer' }), date = h('input', { type: 'date', value: s.own['exam.date'] ?? '' });
   return [back(), h('h1', 'Daily goal and exam'), h('div.card', seg, h('p.small.soft', { style: 'margin-top:10px' }, 'Five answers always keep the day, whatever the goal is. When many old questions are due, the app gives fewer new ones.'),
     h('details', h('summary', 'Set exact numbers'), h('div.two', num('New questions', 'new', s.goals.new), num('Old questions, at most', 'cap', s.goals.cap), num('Daily test', 'test', s.goals.test), num('Review desk', 'desk', s.goals.desk)),
       field('How well to remember', h('select', { onchange: act(async e => { await set('goal.recall', e.target.value); say('Saved'); }) }, [[80, '80%: covers the most questions'], [85, '85%: a good balance'], [90, '90%: more repetition, fewer new questions']].map(([v, t]) => h('option', { value: String(v), selected: s.goals.recall === v }, t))))),

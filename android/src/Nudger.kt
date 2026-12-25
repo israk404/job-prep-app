@@ -3,7 +3,6 @@ package com.israk.jobprep
 import android.app.AlarmManager
 import android.app.KeyguardManager
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
@@ -75,14 +74,12 @@ object Nudger {
     }
 
     private fun notice(app: App, title: String, text: String) {
-        val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         // 3 = normal importance: a sound and an entry in the list.
-        NotificationManager::class.java.getMethod("createNotificationChannel", NotificationChannel::class.java).invoke(manager, NotificationChannel(CHANNEL, "Daily reminders", 3))
-        val b = Notification.Builder::class.java.getConstructor(Context::class.java, String::class.java).newInstance(app, CHANNEL) as Notification.Builder
-        manager.notify(2, b.setSmallIcon(R.drawable.ic_notice).setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text)).setAutoCancel(true).setContentIntent(open(app, "today", 21)).build())
+        val b = Notices.builder(app, CHANNEL, "Daily reminders", 3)
+        (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(2, b.setSmallIcon(R.drawable.ic_notice).setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text)).setAutoCancel(true).setContentIntent(open(app, "today", 21)).build())
     }
 
-    fun quiet(app: App) = (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(2)
+    fun quiet(app: App) = (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).let { it.cancel(2); it.cancel(3) }
 
     fun open(app: Context, to: String, code: Int): PendingIntent =
         PendingIntent.getActivity(app, code, Intent(app, MainActivity::class.java).setAction("open.$to").putExtra("open", to).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -96,7 +93,12 @@ class NudgeReceiver : BroadcastReceiver() {
         val app = context.applicationContext as App
         val done = goAsync()
         Thread {
-            try { if (intent.action == Nudger.RING) Nudger.rang(app, intent.getStringExtra("kind") ?: "STUDY") else Nudger.plan(app); DayWidget.draw(app) } catch (e: Exception) { app.note(e) } finally { done.finish() }
+            try {
+                // After a restart of the phone, open work goes on as well.
+                if (intent.action == WorkAlarm.LOOK) { app.diary.add("alarm: " + if (app.resume()) "the work goes on" else "nothing to do yet"); return@Thread }
+                if (intent.action == Nudger.RING) Nudger.rang(app, intent.getStringExtra("kind") ?: "STUDY") else { Nudger.plan(app); app.resume() }
+                DayWidget.draw(app)
+            } catch (e: Exception) { app.note(e) } finally { done.finish() }
         }.start()
     }
 }
@@ -137,7 +139,7 @@ class DayWidget : AppWidgetProvider() {
                     p.away >= 3 -> "Five questions, two minutes. Nothing to catch up."
                     p.work >= 5 -> "Today is kept. $left left for the goal"
                     left > 0 -> "$left questions left today, about $minutes min"
-                    app.api.desk.waiting() > 0 -> "${app.api.desk.waiting()} questions wait for review"
+                    app.api.desk.waiting() > 0 -> "${app.api.desk.waiting()} wait in Review"
                     else -> "Nothing is due today"
                 })
                 v.setTextViewText(R.id.exam, days?.let { val name = g.examName?.ifBlank { null } ?: "your exam"; if (it == 0L) "$name is today" else "$it ${if (it == 1L) "day" else "days"} to $name" }.orEmpty())

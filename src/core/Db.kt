@@ -30,23 +30,32 @@ fun dayOffset(now: java.time.Instant = java.time.Instant.now()): Long = java.tim
 enum class Part { BOTH, QUESTIONS, PROGRESS }
 
 object Schema {
-    const val VERSION = 3
+    const val VERSION = 4
+    private const val TODO = "CREATE TABLE todo(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, file_id INTEGER NOT NULL, no INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, problem TEXT, created INTEGER NOT NULL)"
+    private const val TODO_PAGE = "CREATE UNIQUE INDEX todo_page ON todo(file_id, no)"
 
     /** Everything about the questions. */
     private val QUESTIONS = listOf(
         "CREATE TABLE exam(id INTEGER PRIMARY KEY, name TEXT NOT NULL, post TEXT, year INTEGER, date TEXT, minutes INTEGER, marks INTEGER, named INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL)",
-        "CREATE TABLE batch(id INTEGER PRIMARY KEY, created INTEGER NOT NULL, grouped INTEGER NOT NULL DEFAULT 0)",
+        // makes: what the pages are turned into (mcq, written, note, word). way: one = all from this exam, none = not from an exam, find = the pages name their exams.
+        // single: questions of other exams are left out. low, high: only these question numbers. wish: what the person told the AI
+        "CREATE TABLE batch(id INTEGER PRIMARY KEY, created INTEGER NOT NULL, grouped INTEGER NOT NULL DEFAULT 0, makes TEXT, way TEXT NOT NULL DEFAULT 'find', exam TEXT, single INTEGER NOT NULL DEFAULT 0, low INTEGER, high INTEGER, wish TEXT)",
+        // Pages the phone still has to get ready. problem: set when it gave up
+        TODO,
+        TODO_PAGE,
         // kept: 1 while the app holds its own copy of a PDF whose pages are not all done
         "CREATE TABLE file(id INTEGER PRIMARY KEY, sha TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, pages INTEGER NOT NULL, created INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0)",
         "CREATE INDEX file_sha ON file(sha)",
         // PDF pages that need no reading. state: 1 left out by the person, 2 empty
         "CREATE TABLE leaf(file_id INTEGER NOT NULL, no INTEGER NOT NULL, state INTEGER NOT NULL, PRIMARY KEY(file_id, no))",
-        // state: wait (user has to choose), queue, done, fail. next: how the following PDF page begins
-        "CREATE TABLE page(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, file_id INTEGER NOT NULL, no INTEGER NOT NULL, part INTEGER NOT NULL, mode TEXT NOT NULL, text TEXT NOT NULL, whole INTEGER NOT NULL, images INTEGER NOT NULL, state TEXT NOT NULL, problem TEXT, heading TEXT, book TEXT, book_page INTEGER, created INTEGER NOT NULL, lines TEXT, next TEXT)",
+        // state: new (still being cut), wait (left out until the person decides), queue, done, fail. next: how the following PDF page begins
+        // omitted: what was left out on the page, and why. limits: 0 when the page is read once more without any limits
+        "CREATE TABLE page(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, file_id INTEGER NOT NULL, no INTEGER NOT NULL, part INTEGER NOT NULL, mode TEXT NOT NULL, text TEXT NOT NULL, whole INTEGER NOT NULL, images INTEGER NOT NULL, state TEXT NOT NULL, problem TEXT, heading TEXT, book TEXT, book_page INTEGER, created INTEGER NOT NULL, lines TEXT, next TEXT, omitted TEXT, limits INTEGER NOT NULL DEFAULT 1)",
         "CREATE INDEX page_batch ON page(batch_id)",
         "CREATE INDEX page_file ON page(file_id, no)",
-        // review: 0 waiting, 1 approved, 2 rejected. changes: 1 when the right answer can change with time, null when nobody has judged it. fresh: when the answer was last confirmed. mine: 1 when the person chose the subject
-        "CREATE TABLE question(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, options TEXT NOT NULL, answer INTEGER, printed TEXT, status TEXT NOT NULL, note TEXT, explanation TEXT, source TEXT, old_explanation TEXT, subject TEXT, topic TEXT, picture INTEGER NOT NULL DEFAULT 0, doubt TEXT, checked INTEGER NOT NULL DEFAULT 0, similar_to INTEGER, page_id INTEGER, created INTEGER NOT NULL, review INTEGER NOT NULL DEFAULT 0, reviewed INTEGER, place TEXT, reread INTEGER NOT NULL DEFAULT 0, more TEXT, changes INTEGER, fresh INTEGER, mine INTEGER NOT NULL DEFAULT 0)",
+        // review: 0 waiting, 1 approved, 2 rejected. changes: 1 when the right answer can change with time, null when nobody has judged it. fresh: when the answer was last confirmed. mine: 1 when the person chose the subject. made: 1 when an AI made it from a text
+        // kind: mcq; written: options are the key points, explanation the model answer; note: options are its lines, with [[hidden]] words; word: options are meaning, same, opposite, example
+        "CREATE TABLE question(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, options TEXT NOT NULL, answer INTEGER, printed TEXT, status TEXT NOT NULL, note TEXT, explanation TEXT, source TEXT, old_explanation TEXT, subject TEXT, topic TEXT, picture INTEGER NOT NULL DEFAULT 0, doubt TEXT, checked INTEGER NOT NULL DEFAULT 0, similar_to INTEGER, page_id INTEGER, created INTEGER NOT NULL, review INTEGER NOT NULL DEFAULT 0, reviewed INTEGER, place TEXT, reread INTEGER NOT NULL DEFAULT 0, more TEXT, changes INTEGER, fresh INTEGER, mine INTEGER NOT NULL DEFAULT 0, made INTEGER NOT NULL DEFAULT 0)",
         "CREATE INDEX question_subject ON question(subject, topic)",
         "CREATE INDEX question_checked ON question(checked)",
         "CREATE INDEX question_review ON question(review)",
@@ -78,11 +87,12 @@ object Schema {
         val questions = db.count("PRAGMA main.user_version"); val me = db.count("PRAGMA me.user_version")
         if (questions >= VERSION && me >= VERSION) return
         db.together {
-            if (me < VERSION) PROGRESS.forEach { db.run(it) }
+            if (me == 0) PROGRESS.forEach { db.run(it) }
             if (questions == 0) QUESTIONS.forEach { db.run(it) }
-            else if (questions < VERSION) {
+            else {
                 if (questions < 2) TWO.forEach { db.run(it) }
-                three(db, me < VERSION, offset)
+                if (questions < 3) three(db, me == 0, offset)
+                if (questions < 4) FOUR.forEach { db.run(it) }
             }
             db.run("PRAGMA main.user_version = $VERSION"); db.run("PRAGMA me.user_version = $VERSION")
         }
@@ -130,6 +140,14 @@ object Schema {
         }
         if (move) deskFromQuestions(db, offset)
     }
+
+    /** From 0.3 to 0.4: work goes on in the background, the person says what a page is for, and notes and words join the questions. */
+    private val FOUR = listOf(
+        TODO, TODO_PAGE,
+        "ALTER TABLE batch ADD COLUMN makes TEXT", "ALTER TABLE batch ADD COLUMN way TEXT NOT NULL DEFAULT 'find'", "ALTER TABLE batch ADD COLUMN exam TEXT", "ALTER TABLE batch ADD COLUMN single INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE batch ADD COLUMN low INTEGER", "ALTER TABLE batch ADD COLUMN high INTEGER", "ALTER TABLE batch ADD COLUMN wish TEXT",
+        "ALTER TABLE page ADD COLUMN omitted TEXT", "ALTER TABLE page ADD COLUMN limits INTEGER NOT NULL DEFAULT 1", "ALTER TABLE question ADD COLUMN made INTEGER NOT NULL DEFAULT 0"
+    )
 
     /** Before 0.3 the work at the review desk was only written on the questions themselves. [offset]: from UTC to the start of a learning day. */
     fun deskFromQuestions(db: Db, offset: Long) =

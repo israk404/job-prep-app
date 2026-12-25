@@ -24,6 +24,7 @@ class Keeper(private val store: Store, private val inside: Shelf, private val ou
     private val backup = Backup(store)
     private val zone get() = ZoneId.systemDefault()
     private var offered: ByteArray? = null
+    private var latest: String? = null
 
     companion object {
         private val STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmmss")
@@ -49,6 +50,7 @@ class Keeper(private val store: Store, private val inside: Shelf, private val ou
         val before = list().firstOrNull()?.questions ?: 0
         val odd = Backups.looksWrong(before, info.questions)
         put(inside, name, bytes, !odd)
+        latest = name
         store.set("lastBackup", info.time.toString())
         if (bytes.size < MOST && !odd) runCatching {
             // A copy that came back from the Google account is kept until it was put aside.
@@ -64,7 +66,7 @@ class Keeper(private val store: Store, private val inside: Shelf, private val ou
         shelf.write(name, bytes)
         val back = shelf.read(name) ?: throw BadBackup("The backup could not be read back.")
         backup.check(ByteArrayInputStream(back))
-        if (clear) Backups.toDelete(shelf.list().mapNotNull(::parse), zone).forEach { shelf.delete(it.name) }
+        if (clear) Backups.toDelete(shelf.list().mapNotNull(::parse), zone, name).forEach { shelf.delete(it.name) }
     }
 
     /** Once a day, when there is something to save. */
@@ -75,7 +77,7 @@ class Keeper(private val store: Store, private val inside: Shelf, private val ou
     }
 
     /** A new backup to hand over, for example to Google Drive. */
-    @Synchronized fun fresh(): Pair<String, ByteArray> { save(); return newest() ?: throw BadBackup("The backup could not be made.") }
+    @Synchronized fun fresh(): Pair<String, ByteArray> { save(); return latest?.let { n -> inside.read(n)?.let { n to it } } ?: newest() ?: throw BadBackup("The backup could not be made.") }
 
     fun newest(): Pair<String, ByteArray>? = list().firstOrNull()?.let { f -> inside.read(f.name)?.let { f.name to it } }
 

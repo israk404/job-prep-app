@@ -1,6 +1,6 @@
 // How far the learning has come.
 import { api } from './phone.js';
-import { h, btn, act, count, dateOf, say, LETTERS } from './ui.js';
+import { h, btn, act, count, dateOf, say, brief, LETTERS } from './ui.js';
 
 const WORD = { KEPT: 'day kept', COMPLETE: 'goal reached', SPARE: 'spare day used', PAUSE: 'paused', MISSED: 'missed', TODAY: 'today' };
 let back = 0;
@@ -10,8 +10,8 @@ export async function progress(go) {
   if (!p.answers) return [h('h1', 'Progress'), h('div.empty', h('p', 'Your progress appears here after your first answers.'), btn('Back to today', () => location.hash = 'today', 'main'))];
   const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
   return [h('h1', 'Progress'),
-    h('p.lead', 'If an exam were held now, you would likely know ', h('b.num', Math.round(p.known).toLocaleString('en')), ` of the ${count(p.all, 'question')} in your bank.`),
-    h('p.soft', `${p.met.toLocaleString('en')} learned so far. ${count(p.answers, 'answer')} on ${count(p.daysStudied, 'day')}.`),
+    p.all > 0 && h('p.lead', 'If an exam were held now, you would likely know ', h('b.num', Math.round(p.known).toLocaleString('en')), ` of the ${count(p.all, 'question')} in your bank.`),
+    h('p.soft', p.all > 0 && `${p.met.toLocaleString('en')} learned so far. `, `${count(p.answers, 'answer')} on ${count(p.daysStudied, 'day')}.`), p.own.all > 0 && h('p', 'Of your notes and words you would likely remember ', h('b.num', Math.round(p.own.known).toLocaleString('en')), ` of ${p.own.all.toLocaleString('en')}.`),
     h('h2', 'Your days'), calendar(p, () => go(true)), h('p', `Longest streak: ${count(p.best, 'day')}. `, milestone(p)),
     h('h2', 'This week'), h('p', p.week.answers ? `${count(p.week.answers, 'answer')} on ${count(p.week.days, 'day')}, ${pct(p.week.right, p.week.answers)}% right.` : 'No answers yet this week.', p.before.answers > 0 && ` The week before: ${p.before.answers}, ${pct(p.before.right, p.before.answers)}% right.`),
     h('h2', 'Subjects'), h('p.small.soft', 'Dark: you would likely know it now. Light: learned, but fading or still new.'),
@@ -34,7 +34,7 @@ function calendar(p, redo) {
     return btn(String(i + 1), () => { note.textContent = text; }, `day s${step}` + (m === 'COMPLETE' ? '.full' : m === 'SPARE' ? '.spare' : m === 'PAUSE' ? '.paused' : '') + (d === p.day ? '.now' : ''), { 'aria-label': text, disabled: d > p.day });
   });
   return h('div.calendar', h('div.row', btn('‹', () => { back++; redo(); }, 'plain', { 'aria-label': 'Earlier month' }), h('b', first.toLocaleDateString('en', { month: 'long', year: 'numeric', timeZone: 'UTC' })), btn('›', () => { back--; redo(); }, 'plain', { 'aria-label': 'Later month', disabled: back === 0 })),
-    h('div.month', ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => h('span.small.soft', x)), Array.from({ length: first.getUTCDay() }, () => h('span')), cells), h('div.scale.small.soft', 'fewer ', [1, 2, 3, 4].map(s => h('i.s' + s)), ' more answers. Ringed: goal reached.'), note);
+    h('div.month', ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => h('span.small.soft', x)), Array.from({ length: first.getUTCDay() }, () => h('span')), cells), h('div.scale.small.soft', h('span', 'fewer'), [1, 2, 3, 4].map(s => h('i.s' + s)), h('span.grow', 'more answers. Ringed: goal reached.')), note);
 }
 
 function ahead(p) {
@@ -45,5 +45,5 @@ function ahead(p) {
 export async function stubborn(go) {
   const list = await api('stubborn'), full = await api('cards', { ids: list.map(q => q.id) });
   return [btn('‹ Back', () => history.back(), 'plain back'), h('h1', 'Stubborn questions'), h('p.soft', 'You missed these three times or more. A clearer wording or your own memory trick often helps more than another repetition.'),
-    full.length ? full.map(q => h('article.ask-card', h('p.ask', q.text), h('p', q.answer != null && `${LETTERS[q.answer]}) ${q.options[q.answer]}`), h('p.small.soft', `Missed ${count(q.card?.lapses ?? 0, 'time')}` + (q.card?.hold ? ', resting' : '')), h('div.actions', btn('Edit or add a trick', () => location.hash = 'q/' + q.id), btn(q.card?.hold ? 'Wake it up' : 'Rest it', act(async () => { await api('hold', { id: q.id, on: !q.card?.hold }); say(q.card?.hold ? 'It comes back into learning' : 'It rests now'); }, () => go(true)))))) : h('p', 'None right now.')];
+    full.length ? full.map(q => h('article.ask-card', h('p.ask', q.text), h('p', q.kind !== 'mcq' ? brief(q) || q.explanation : q.answer != null && `${LETTERS[q.answer]}) ${q.options[q.answer]}`), h('p.small.soft', `Missed ${count(q.card?.lapses ?? 0, 'time')}` + (q.card?.hold ? ', resting' : '')), h('div.actions', btn('Edit or add a trick', () => location.hash = 'q/' + q.id), btn(q.card?.hold ? 'Wake it up' : 'Rest it', act(async () => { await api('hold', { id: q.id, on: !q.card?.hold }); say(q.card?.hold ? 'It comes back into learning' : 'It rests now'); }, () => go(true)))))) : h('p', 'None right now.')];
 }

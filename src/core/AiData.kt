@@ -5,7 +5,7 @@ import com.israk.jobprep.core.Reading.text
 import com.israk.jobprep.core.Reading.yes
 import kotlinx.serialization.json.*
 
-/** READ copies pages, LOOK reads doubtful questions again, FIRST and SECOND solve, JUDGE settles disagreements. */
+/** READ copies pages, LOOK reads doubtful questions again, FIRST and SECOND solve, JUDGE settles disagreements and writes notes and new questions. */
 enum class Role { READ, LOOK, FIRST, SECOND, JUDGE }
 
 /** An AI as the app calls it. [provider] also names the key that is used. */
@@ -106,6 +106,9 @@ class AiData(val date: String, val companies: List<Company>, val offers: List<Of
 
     fun company(id: String): Company? = companies.firstOrNull { it.id == id }
 
+    /** False only when the list says that a model cannot see pictures. */
+    fun sees(m: Model): Boolean = offer(m)?.pictures ?: true
+
     private fun offer(m: Model): Offer? {
         val from = if (m.provider.startsWith("gemini")) "google" else m.provider
         return offers.firstOrNull { it.company == from && it.name == m.name } ?: offers.firstOrNull { Model(it.company, it.name).base == m.base }
@@ -167,7 +170,7 @@ READ: copies whole pages from pictures, letter by letter. Needs picture input an
 LOOK: copies doubtful questions again as a second opinion. Needs picture input and good Bangla, and should come from another maker than READ.
 FIRST: solves about 20 MCQs per request: Bangla and English grammar and literature, math, science, Bangladesh and world affairs. Cheap.
 SECOND: solves the same questions as a second opinion. Another maker than FIRST.
-JUDGE: is asked only when FIRST and SECOND disagree. A stronger model; it may cost more.
+JUDGE: is asked when FIRST and SECOND disagree, and it writes short notes and new questions from texts and pages the person adds. A stronger model with very good Bangla and picture input; it may cost more.
 
 MY SITUATION
 Keys I have: ${keys.joinToString(", ").ifEmpty { "none yet" }}.

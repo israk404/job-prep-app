@@ -11,11 +11,6 @@ class Desk(private val store: Store, private val files: Files, private val words
     private val db = store.db
 
     companion object {
-        private const val DIFFER = "q.checked = 1 AND (q.status = 'NEEDS_REVIEW' OR q.doubt LIKE '{%')"
-        private const val MISSING = "q.status = 'INCOMPLETE'"
-        private const val READY = "q.checked = 1 AND q.status IN ('VERIFIED', 'AI_ANSWER', 'NO_CORRECT_OPTION') AND (q.doubt IS NULL OR q.doubt NOT LIKE '{%')"
-        private const val UNCHECKED = "q.checked = 0 AND q.status <> 'INCOMPLETE' AND q.kind = 'mcq'"
-        private val FILTERS = linkedMapOf("all" to "1 = 1", "differ" to DIFFER, "missing" to MISSING, "ready" to READY, "waiting" to UNCHECKED, "written" to "q.kind = 'written'")
         /** After this many days an answer that can change is worth another look. Shortly before the exam it is sooner. */
         private const val STALE = 180
         private const val STALE_NEAR = 45
@@ -34,26 +29,38 @@ class Desk(private val store: Store, private val files: Files, private val words
 
     fun outdated() = db.count("SELECT COUNT(*) FROM question q WHERE ${stale()}")
 
-    /** Which questions wait, in the order they stand on their pages, so the eyes just move down the picture. */
-    fun queue(a: JsonObject): JsonElement = buildJsonObject {
-        val want = a["filter"].text() ?: "all"
-        val exam = a["exam"].text()?.toLongOrNull()
-        val from = if (exam != null) " AND q.id IN (SELECT question_id FROM seen WHERE exam_id = $exam)" else ""
-        val open = "q.review = ${Store.WAITING}$from"
-        val which = when (want) { "rejected" -> "q.review = ${Store.REJECTED}$from"; "old" -> stale(); else -> "$open AND ${FILTERS[want] ?: "1 = 1"}" }
+    /** Only what is needed to tell clear questions from the others, because this is asked for very often. */
+    private class Waiting(val id: Long, val kind: String, val page: Long?, val why: String?)
+
+    /** Everything that waits, in the order it stands on the pages, so the eyes just move down the picture. */
+    private fun waiting(exam: Long?): List<Waiting> {
+        return db.query("SELECT q.id, q.kind, q.page_id, q.checked, q.doubt, q.status, q.answer, q.options, q.changes, q.picture FROM question q WHERE q.review = ${Store.WAITING}${from(exam)} ORDER BY $ORDER LIMIT 20000") { r ->
+            val status = Status.valueOf(r.text(5)!!)
+            Waiting(r.long(0), r.text(1)!!, if (r.isNull(2)) null else r.long(2), hold(r.text(1)!!, r.int(3) == 1, r.text(4), status, r.intOrNull(6), unpack(r.text(7)), r.int(8) == 1 && !r.isNull(8), r.int(9) == 1))
+        }
+    }
+    private fun from(exam: Long?) = if (exam != null) " AND q.id IN (SELECT question_id FROM seen WHERE exam_id = $exam)" else ""
+    private val ORDER = "q.page_id, (SELECT MIN(s.number) FROM seen s WHERE s.question_id = q.id AND s.page_id = q.page_id), q.id"
+
+    /** filter: look (needs a look of its own), ready (nothing speaks against it), all, old or rejected. kind and exam narrow it down. [running]: the AI is at work. */
+    fun queue(a: JsonObject, running: Boolean = false): JsonElement = buildJsonObject {
+        val want = a["filter"].text() ?: "all"; val exam = a["exam"].text()?.toLongOrNull(); val kind = a["kind"].text()?.takeIf { it in Kind.ALL }
+        // What the AI is about to check is not shown before that is done.
+        val (busy, all) = waiting(exam).partition { running && it.why == "open" }; val open = all.filter { kind == null || it.kind == kind }; val ready = open.filter { it.why == null }
+        val rejected = "q.review = ${Store.REJECTED}${from(exam)}"
         putJsonObject("counts") {
-            FILTERS.forEach { (k, sql) -> put(k, db.count("SELECT COUNT(*) FROM question q WHERE $open AND $sql")) }
-            put("old", outdated()); put("rejected", db.count("SELECT COUNT(*) FROM question WHERE review = ${Store.REJECTED}"))
+            put("all", open.size); put("look", open.size - ready.size); put("ready", ready.size); put("checking", busy.size); put("old", outdated()); put("rejected", db.count("SELECT COUNT(*) FROM question WHERE review = ${Store.REJECTED}"))
+            putJsonObject("kinds") { Kind.ALL.forEach { k -> put(k, all.count { it.kind == k }) } }
         }
+        val list = when (want) { "look" -> open.filter { it.why != null }; "ready" -> ready; else -> open }
         putJsonArray("ids") {
-            db.query("SELECT q.id FROM question q WHERE $which ORDER BY q.page_id, (SELECT MIN(s.number) FROM seen s WHERE s.question_id = q.id AND s.page_id = q.page_id), q.id LIMIT 5000") { it.long(0) }.forEach { add(it) }
+            if (want == "old" || want == "rejected") db.query("SELECT q.id FROM question q WHERE ${if (want == "old") stale() else rejected} ORDER BY $ORDER LIMIT 5000") { it.long(0) }.forEach { add(it) } else list.take(5000).forEach { add(it.id) }
         }
-        if (want == "ready") {
-            val bank = bank(); val held = LinkedHashMap<String, Int>()
-            putJsonArray("clear") { store.questions("WHERE $which").forEach { q -> val why = hold(q, bank); if (why == null) add(q.id) else held[why] = (held[why] ?: 0) + 1 } }
-            putJsonObject("held") { held.forEach { (k, n) -> put(k, n) } }
+        if (want == "look") {
+            putJsonObject("held") { list.groupingBy { it.why!! }.eachCount().forEach { (k, n) -> put(k, n) } }
             // Pages the phone has read only in part: their words can still be compared.
-            putJsonArray("pages") { db.query("SELECT DISTINCT p.id, p.images FROM question q JOIN page p ON p.id = q.page_id WHERE $which AND q.doubt = '${Misread.NOT_COMPARED}' AND p.lines IS NULL AND p.images > 0") { buildJsonObject { put("id", it.long(0)); put("images", it.int(1)) } }.forEach { add(it) } }
+            val pages = list.filter { it.why == "unread" }.mapNotNull { it.page }.distinct()
+            putJsonArray("pages") { pages.mapNotNull { p -> db.one("SELECT images FROM page WHERE id = ? AND lines IS NULL AND images > 0", p) { it.int(0) }?.let { p to it } }.forEach { (p, n) -> addJsonObject { put("id", p); put("images", n) } } }
         }
         putJsonArray("exams") {
             db.query("SELECT e.id, e.name, e.post, e.year, e.named, COUNT(DISTINCT q.id) FROM question q JOIN seen s ON s.question_id = q.id JOIN exam e ON e.id = s.exam_id WHERE q.review = 0 GROUP BY e.id ORDER BY e.id DESC") {
@@ -79,24 +86,33 @@ class Desk(private val store: Store, private val files: Files, private val words
         return out
     }
 
+    /** Counting the bank takes a while when it is large, so it is only asked for a word the list does not have. */
+    private fun known(word: String) = words.known(word) || words.known(word, bank())
+
     /** The words of a question that neither another reading nor the word list knows. */
-    fun unclear(q: Question, bank: Map<String, Int> = bank()): List<String> = if (q.doubt == null || q.doubt.startsWith("{")) emptyList() else unpack(q.doubt).filter { !words.known(it, bank) }
+    fun unclear(q: Question): List<String> = if (q.doubt == null || q.doubt.startsWith("{")) emptyList() else unpack(q.doubt).filter { !known(it) }
 
     /** Why the person has to look at a question alone, or null when it may be approved together with others. */
-    fun hold(q: Question, bank: Map<String, Int>): String? = when {
-        q.kind != "mcq" || !q.checked || (q.doubt?.startsWith("{") == true) || q.status !in setOf(Status.VERIFIED, Status.AI_ANSWER, Status.NO_CORRECT_OPTION) -> "open"
-        q.status == Status.NO_CORRECT_OPTION || q.answer == null -> "none"
-        q.doubt == Misread.NOT_COMPARED -> "unread"
-        Misread.identicalOptions(q.options) || q.options.size < 2 || unclear(q, bank).isNotEmpty() -> "word"
-        q.changes == true -> "time"
-        q.picture -> "drawing"
+    fun hold(q: Question): String? = hold(q.kind, q.checked, q.doubt, q.status, q.answer, q.options, q.changes == true, q.picture)
+
+    private fun hold(kind: String, checked: Boolean, doubt: String?, status: Status, answer: Int?, options: List<String>, changes: Boolean, picture: Boolean): String? = when {
+        status == Status.INCOMPLETE -> "missing"
+        !checked -> "open"
+        doubt?.startsWith("{") == true -> "differ"
+        // Another AI has read notes and words. What was copied from a written paper has only the person to check it.
+        kind != Kind.MCQ -> if (status == Status.VERIFIED) "time".takeIf { changes } else if (kind == Kind.WRITTEN) "written" else "problem"
+        status == Status.NEEDS_REVIEW -> "differ"
+        status == Status.NO_CORRECT_OPTION || answer == null -> "none"
+        doubt == Misread.NOT_COMPARED -> "unread"
+        Misread.identicalOptions(options) || options.size < 2 || (doubt != null && unpack(doubt).any { !known(it) }) -> "word"
+        changes -> "time"
+        picture -> "drawing"
         else -> null
     }
 
     /** Approves those of [ids] that nothing speaks against. The others keep waiting for a look of their own. */
     fun approveMany(ids: List<Long>): JsonElement {
-        val bank = bank()
-        val good = ids.mapNotNull(store::question).filter { it.review == Store.WAITING && hold(it, bank) == null }.map { it.id }
+        val good = ids.mapNotNull(store::question).filter { it.review == Store.WAITING && hold(it) == null }.map { it.id }
         if (good.isEmpty()) throw Refused("None of these can be approved together. Open them one by one.")
         val t = remember(good, bulk = true)
         val now = store.now().toEpochMilli()
@@ -136,30 +152,49 @@ class Desk(private val store: Store, private val files: Files, private val words
             for ((id, row) in b.rows) db.run("UPDATE question SET ${KEEP.joinToString(",") { "$it = ?" }} WHERE id = ?", *row.toTypedArray(), id)
             log(-b.counted, b.bulk, b.day)
         }
-        b.rows.forEach { (id, _) -> store.question(id)?.let { store.finder.put(Stored(it.id, it.text, it.options)) } }
+        b.rows.forEach { (id, _) -> store.question(id)?.takeIf { it.kind in Kind.QUESTIONS }?.let { store.finder.put(Stored(it.id, it.text, it.options)) } }
         return b.rows.singleOrNull()?.first ?: 0
+    }
+
+    private data class Place(val subject: String?, val topic: String?, val mine: Boolean, val changes: Boolean?)
+
+    /** The folder the person chose. No subject is better than a wrong one: such a question is sorted later instead of ending up under "other". */
+    private fun place(q: Question, a: JsonObject): Place {
+        val subject = if ("subject" in a) a["subject"].text()?.ifEmpty { null } else q.subject
+        val topic = if ("topic" in a) a["topic"].text()?.ifEmpty { null } else if (subject != q.subject) null else q.topic
+        return Place(subject, topic, q.mine || (subject != null && (subject != q.subject || topic != q.topic)), if ("changes" in a) a["changes"].text()?.let { it == "true" } else q.changes)
+    }
+
+    /** Notes, words and written questions: "options" holds the lines, the four parts of a word, or the points of an answer. */
+    private fun card(q: Question, a: JsonObject, approve: Boolean) {
+        val text = a["text"].text()?.trim() ?: q.text
+        val given = (a["options"] as? JsonArray)?.map { it.text().orEmpty().trim() } ?: q.options
+        val lines = when (q.kind) { Kind.NOTE -> given.map(Notes::tidy).filter { it.isNotEmpty() }; Kind.WORD -> List(4) { given.getOrNull(it).orEmpty() }; else -> given.filter { it.isNotEmpty() } }
+        if (text.isEmpty()) throw Refused(when (q.kind) { Kind.NOTE -> "The note needs a heading."; Kind.WORD -> "The word is missing."; else -> "The question has no text yet." })
+        if (q.kind == Kind.NOTE && lines.isEmpty()) throw Refused("The note is empty.")
+        if (q.kind == Kind.WORD && lines[0].isEmpty()) throw Refused("Write the meaning first.")
+        val explanation = if ("explanation" in a) a["explanation"].text()?.trim()?.ifEmpty { null } else q.explanation
+        val p = place(q, a); val changed = text != q.text || lines != q.options || explanation != q.explanation
+        db.run("UPDATE question SET text = ?, options = ?, explanation = ?, source = ?, subject = ?, topic = ?, mine = ?, changes = ?, doubt = NULL, status = ?, note = ? WHERE id = ?",
+            text, lines.packed(), explanation, if (explanation != q.explanation) "user" else q.source, p.subject, p.topic, if (p.mine) 1 else 0, p.changes?.let { if (it) 1 else 0 }, if (approve) Status.VERIFIED.name else q.status.name, if (changed) "You wrote this." else q.note, q.id)
+        if (q.kind == Kind.WRITTEN) store.finder.put(Stored(q.id, text, lines))
     }
 
     /** Saves what the person wrote. Their words always win and are never changed by an AI again. */
     private fun write(q: Question, a: JsonObject, mustAnswer: Boolean) {
+        if (q.kind != Kind.MCQ) return card(q, a, mustAnswer)
         val text = a["text"].text()?.trim() ?: q.text
         val options = (a["options"] as? JsonArray)?.map { it.text().orEmpty().trim() } ?: q.options
         val none = if ("none" in a) a["none"].yes() else q.status == Status.NO_CORRECT_OPTION
         val answer = if (none) null else if ("answer" in a) a["answer"].int() else q.answer
         if (text.isEmpty()) throw Refused("The question has no text yet.")
-        if (q.kind == "mcq") {
-            if (options.size < 2 || options.any { it.isEmpty() }) throw Refused("Every option needs text.")
-            if (options.map { BanglaText.asciiDigits(BanglaText.tidy(it)) }.toSet().size < options.size && mustAnswer) throw Refused("Two options are the same. Compare them with the picture.")
-            if (mustAnswer && !none && (answer == null || answer !in options.indices)) throw Refused("Tap the circle of the right answer first.")
-        }
+        if (options.size < 2 || options.any { it.isEmpty() }) throw Refused("Every option needs text.")
+        if (options.map { BanglaText.asciiDigits(BanglaText.tidy(it)) }.toSet().size < options.size && mustAnswer) throw Refused("Two options are the same. Compare them with the picture.")
+        if (mustAnswer && !none && (answer == null || answer !in options.indices)) throw Refused("Tap the circle of the right answer first.")
         val explanation = if ("explanation" in a) a["explanation"].text()?.trim()?.ifEmpty { null } else q.explanation
-        // No subject is better than a wrong one: such a question is sorted later instead of ending up under "other".
-        val subject = if ("subject" in a) a["subject"].text()?.ifEmpty { null } else q.subject
-        val topic = if ("topic" in a) a["topic"].text()?.ifEmpty { null } else if (subject != q.subject) null else q.topic
-        val mine = q.mine || (subject != null && (subject != q.subject || topic != q.topic))
-        val changes = if ("changes" in a) a["changes"].text()?.let { it == "true" } else q.changes
+        val (subject, topic, mine, changes) = place(q, a)
         val settled = none == (q.status == Status.NO_CORRECT_OPTION) && answer == q.answer && q.status in setOf(Status.VERIFIED, Status.AI_ANSWER, Status.NO_CORRECT_OPTION)
-        val status = when { q.kind == "written" || settled -> q.status; !mustAnswer && answer == null && !none -> q.status; none -> Status.NO_CORRECT_OPTION; else -> Status.VERIFIED }
+        val status = when { settled -> q.status; !mustAnswer && answer == null && !none -> q.status; none -> Status.NO_CORRECT_OPTION; else -> Status.VERIFIED }
         db.run(
             "UPDATE question SET text = ?, options = ?, answer = ?, status = ?, note = ?, explanation = ?, source = ?, subject = ?, topic = ?, mine = ?, changes = ?, doubt = NULL WHERE id = ?",
             text, options.packed(), answer, status.name, if (settled) q.note else "You chose this answer.", explanation, if (explanation != q.explanation) "user" else q.source, subject, topic, if (mine) 1 else 0, changes?.let { if (it) 1 else 0 }, q.id

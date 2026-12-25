@@ -2,30 +2,40 @@
 import { h, btn } from './ui.js';
 
 const ALL = [
-  ['Add questions', [
-    ['Photos, screenshots and PDFs', 'Any layout. The phone reads them first, without AI.', 'add'],
-    ['Big PDFs in parts', 'Choose the pages, pause, and go on another day. Finished pages are remembered.', 'add'],
-    ['Repeats are noticed', 'Pages and questions you already have are shown before any AI is paid.', 'add'],
-    ['Share from another app', 'In your gallery or files, choose Share, then Job Prep.']]],
+  ['Add', [
+    ['Photos, screenshots, PDFs or text', 'Any layout. You choose what it becomes: MCQ, written questions, notes or words.', 'add'],
+    ['Work in the background', 'Press Start and close the app. A notice tells you when it is ready.', 'add'],
+    ['Exam, year and question numbers', 'You choose them, so nothing is guessed. Only the numbers you want are taken.', 'add'],
+    ['Tell the AI', 'For example: only 1 to 100, skip the other year.', 'add'],
+    ['Questions from any text', 'Printed questions are copied. If there are none, the AI makes some.', 'add/text'],
+    ['Notes with hidden key words', 'Made only from what is in your text or photo.', 'add/text'],
+    ['Words', 'Paste twenty words and get twenty cards.', 'add/text'],
+    ['Big PDFs in parts', 'Choose the pages and go on another day. Finished pages are remembered.', 'add'],
+    ['Repeats are noticed', 'Pages you already have are not read, so they cost nothing.', 'add/left'],
+    ['Bring back what was left out', 'Questions of another exam or other numbers.', 'add/left'],
+    ['From another app', 'Share a photo, a PDF or some text with Job Prep. Or mark text and choose Job Prep.']]],
   ['Review', [
-    ['See every question with its picture', 'Correct the text, options, answer, explanation and subject.', 'review'],
-    ['Approve many at once', 'Where the AIs agree and no word looks wrong.', 'review/ready'],
+    ['Look closely', 'With its picture. Correct the text, options, answer, explanation and subject.', 'review/look'],
+    ['Ready to approve', 'All of them with one tap, where the AIs agree and nothing looks wrong.', 'review/ready'],
+    ['Hide the words you want to be asked', 'In a note, tap a word to hide it or show it.', 'review/note'],
     ['Let the AI look again', 'For one question or for many: Select, then Ask the AI.', 'review'],
     ['Answers that change with time', 'Office holders, records and the like come back for a look.', 'review/old'],
     ['Name an exam', 'When no page showed its name and year.', 'names']]],
   ['Learn', [
-    ['Today’s sheet', 'Old and new questions, ten at a time. Five answers keep the day.', 'today'],
-    ['Ask ChatGPT', 'Under every answered question. Opens the app with the question and its options.', 'learn/today'],
+    ['Today’s sheet', 'What to repeat and what is new, ten at a time. Five answers keep the day.', 'today'],
+    ['Your own notes and words', 'They take every third place among the new things.', 'learn/today'],
+    ['Ask ChatGPT', 'Under every answer. Opens the app with the question and its options.', 'learn/today'],
     ['Explain simply, check answer, edit', 'Beside it. If the AIs do not confirm an answer, it goes back to Review.', 'learn/today'],
-    ['Your mistakes', 'Only questions you missed before.', 'learn/mistakes'],
-    ['One subject or topic', 'Open a subject and practise ten of its questions.', 'bank'],
+    ['Save as note', 'Keeps the fact of a question as a note.', 'learn/today'],
+    ['Your mistakes', 'Only what you missed before.', 'learn/mistakes'],
+    ['One subject, or only notes or words', 'Open a folder and practise ten.', 'bank'],
     ['Extra practice', 'More than today’s goal.', 'learn/more']]],
   ['Tests and progress', [
     ['Daily test', 'A few questions from the last days.', 'daily'],
-    ['Model test', 'Choose number, time, subjects and marks taken off. Or take one past paper.', 'tests'],
+    ['Model test', 'Choose number, time, balance of subjects and marks taken off. Or take one past paper.', 'tests'],
     ['Progress', 'What you would know in the exam today, weak topics, your days.', 'progress'],
     ['Stubborn questions', 'Rest them or add your own memory trick.', 'stubborn'],
-    ['Search', 'Any word in your approved questions.', 'bank']]],
+    ['Search', 'Any word in your questions, notes and words.', 'bank']]],
   ['Your habit', [
     ['Daily goal and exam date', 'Light, normal, strong or your own numbers.', 'settings/goal'],
     ['Pause for illness or travel', 'Your streak waits.', 'settings/goal'],
@@ -38,7 +48,8 @@ const ALL = [
   ['Safety', [
     ['Save to Google Drive', 'One small file with questions and progress.', 'settings/backup'],
     ['Copies by themselves', 'After every import and once a day. The last 15 are kept.', 'settings/backup'],
-    ['Bring back questions or progress', 'They are separate, so either can come back alone.', 'settings/backup']]]
+    ['Bring back questions or progress', 'They are separate, so either can come back alone.', 'settings/backup'],
+    ['Report a problem', 'Copies what the app did lately, without questions or keys.', 'settings']]]
 ];
 
 export async function features() {

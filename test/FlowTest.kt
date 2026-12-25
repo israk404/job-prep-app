@@ -21,6 +21,8 @@ class FlowTest {
     /** What each pretend company says it offers. */
     private val offered = HashMap<String, List<String>>()
     private val b64 = "/9j/4AAQ"
+    /** The pretend AI hangs up without an answer, as when the internet is gone. */
+    private val GONE = "gone"
 
     @Before fun open() {
         dir = Disk.createTempDirectory("jobprep").toFile()
@@ -38,6 +40,7 @@ class FlowTest {
             val prompt = if (google) body["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray.last().jsonObject["text"]!!.jsonPrimitive.content else body["messages"]!!.jsonArray[0].jsonObject["content"]!!.jsonArray.last().jsonObject["text"]!!.jsonPrimitive.content
             synchronized(asked) { asked += model to prompt }
             val r = reply(model, prompt)
+            if (r == GONE) { x.close(); return@createContext }
             val out = if (r == null) """{"error":{"code":429,"message":"Quota exceeded","details":[{"quotaId":"GenerateRequestsPerDayPerProject"}]}}""" else if (google)
                 buildJsonObject { putJsonArray("candidates") { addJsonObject { putJsonObject("content") { putJsonArray("parts") { addJsonObject { put("text", r) } } } } }; putJsonObject("usageMetadata") { put("promptTokenCount", 1000); put("candidatesTokenCount", 500) } }.toString()
             else buildJsonObject { putJsonArray("choices") { addJsonObject { putJsonObject("message") { put("content", r) } } }; putJsonObject("usage") { put("prompt_tokens", 1000); put("completion_tokens", 500); put("cost", 0.002) } }.toString()
@@ -142,7 +145,7 @@ class FlowTest {
         reply = { m, p -> normal(m, p, page(listOf(sum.copy(key = "ক")), "Test Officer Exam")) }
         a.importPage(listOf(sum)); a.readAll()
         assertEquals(3, asked.count { it.second.startsWith("Answer these") })
-        val queue = a.ask("queue", """{"filter":"differ"}"""); assertEquals("1", queue.at("counts", "differ").s())
+        val queue = a.ask("queue", """{"filter":"look"}"""); assertEquals("1", queue.at("counts", "look").s()); assertEquals("1", queue.at("held", "differ").s())
         val id = queue.at("ids", "0").s(); val item = a.ask("cards", """{"ids":[$id]}""").at("0")
         assertEquals("The source says ক, but the AI check says গ.", item.at("note").s()); assertEquals(3, item.at("votes").jsonArray.size)
         val done = a.ask("approve", """{"id":$id,"answer":2}""")
@@ -175,7 +178,7 @@ class FlowTest {
         val x = sum.copy(n = 1, q = "রহিমের বয়স কত বছর ছিল সেদিন?"); val y = x.copy(q = "করিমের বয়স কত বছর ছিল সেদিন?")
         reply = { m, p -> if (p.startsWith("These images")) page(listOf(if (m.contains("gemini")) x else y)) else if (p.startsWith("Answer these")) solve(p, right + (x.q to "গ")) else normal(m, p, "") }
         a.importPage(listOf(color), "b.jpg"); a.readAll()
-        assertEquals(y.q, a.ask("question", """{"id":${a.id(2)}}""").at("other", "text").s()); assertEquals("1", a.ask("queue", """{"filter":"differ"}""").at("counts", "differ").s())
+        assertEquals(y.q, a.ask("question", """{"id":${a.id(2)}}""").at("other", "text").s()); assertEquals("1", a.ask("queue", """{"filter":"look"}""").at("held", "differ").s())
         a.ask("approve", """{"id":${a.id(2)},"text":"${y.q}","answer":0}"""); assertEquals(y.q, a.ask("question", """{"id":${a.id(2)}}""").at("text").s())
     }
 
@@ -300,7 +303,7 @@ class FlowTest {
 
     @Test fun olderDataMovesIntoTwoSeparateFiles() {
         val d = older("old"); val a = phone("old")
-        assertEquals("nothing of the person among the questions", setOf("exam", "batch", "file", "leaf", "page", "question", "seen", "vote"), tables(File(d, "app.db")))
+        assertEquals("nothing of the person among the questions", setOf("exam", "batch", "file", "leaf", "page", "question", "seen", "vote", "todo"), tables(File(d, "app.db")))
         assertEquals(setOf("card", "answer", "day", "desk", "test", "test_item", "setting", "usage"), tables(File(d, "progress.db")))
         val db = a.store.db
         assertEquals(1, db.count("SELECT COUNT(*) FROM card WHERE stability = 3.5 AND due = 20900")); assertEquals("25", a.store.setting("goal.new")); assertEquals(1, db.count("SELECT COUNT(*) FROM usage WHERE cost = 0.5"))
@@ -396,12 +399,13 @@ class FlowTest {
         val odd = river.copy(n = 4, q = "দেশের দীর্ঘতম নদীর নাম লেখা আছে কোন খজঝটে?"); val old = sum.copy(n = 5, q = "বর্তমানে সংস্থাটির সদস্য দেশ কতটি?")
         reply = { m, p -> if (p.startsWith("Answer these")) solve(p, right + (odd.q to "ক") + (old.q to "গ")).let { r -> val n = Regex("(\\d+)\\. ${old.q}").find(p)!!.groupValues[1]; r.replace("\"id\":$n,\"a\":\"গ\",\"why\":\"কারণ\",\"s\":\"math\",\"t\":1,\"v\":false", "\"id\":$n,\"a\":\"গ\",\"why\":\"কারণ\",\"s\":\"world\",\"t\":1,\"v\":true") } else if (p.contains("listed below")) "{}" else normal(m, p, page(listOf(river, sum, odd, old), "Test Officer Exam")) }
         a.importPage(listOf(river, sum, odd.copy(q = "দেশের দীর্ঘতম নদীর নাম লেখা আছে কোন"), old)); a.readAll()
-        val q = a.ask("queue", """{"filter":"ready"}"""); assertEquals("4", q.at("counts", "ready").s()); assertEquals(2, q.at("clear").jsonArray.size)
-        assertEquals("1", q.at("held", "word").s()); assertEquals("1", q.at("held", "time").s())
-        val r = a.ask("approveMany", """{"ids":${q.at("ids")}}"""); assertEquals("2", r.at("approved").s()); assertEquals("2", r.at("held").s()); assertEquals("2", r.at("left").s())
+        val q = a.ask("queue", """{"filter":"ready"}"""); assertEquals("2", q.at("counts", "ready").s()); assertEquals(2, q.at("ids").jsonArray.size)
+        val look = a.ask("queue", """{"filter":"look"}"""); assertEquals("2", look.at("counts", "look").s()); assertEquals("1", look.at("held", "word").s()); assertEquals("1", look.at("held", "time").s())
+        assertEquals(setOf("word", "time"), a.ask("cards", """{"ids":${look.at("ids")}}""").jsonArray.map { it.at("why").s() }.toSet())
+        val r = a.ask("approveMany", """{"ids":${a.ask("queue").at("ids")}}"""); assertEquals("2", r.at("approved").s()); assertEquals("2", r.at("held").s()); assertEquals("2", r.at("left").s())
         assertEquals("one tap does not keep the day", "0", a.ask("today").at("work").s()); assertEquals("2", a.ask("today").at("desk", "done").s())
         a.ask("undo", """{"token":${r.at("undo").s()}}"""); assertEquals("4", a.ask("home").at("review").s()); assertEquals("0", a.ask("today").at("desk", "done").s())
-        try { a.ask("approveMany", """{"ids":${q.at("ids").jsonArray.filter { it !in q.at("clear").jsonArray }}}"""); fail() } catch (e: Refused) { }
+        try { a.ask("approveMany", """{"ids":${look.at("ids")}}"""); fail() } catch (e: Refused) { }
     }
 
     @Test fun answersThatChangeWithTimeComeBackForALook() {
@@ -424,7 +428,7 @@ class FlowTest {
         assertTrue("the AIs are not told the answer", asked.none { it.second.contains("Right answer") || it.second.contains("Correct answer") })
         reply = { m, p -> if (p.startsWith("Answer these")) solve(p, mapOf(sum.q to "ঘ")) else "{}" }
         val bad = a.ask("verify", """{"id":${a.id(2)}}"""); assertEquals("false", bad.at("same").s()); assertEquals("2", bad.at("stored").s()); assertEquals("3", bad.at("votes", "0", "option").s())
-        assertEquals("1", a.ask("queue", """{"filter":"differ"}""").at("counts", "differ").s()); assertEquals("it rests until the person decides", 1, a.ask("session", """{"kind":"today"}""").jsonArray.size)
+        assertEquals("1", a.ask("queue", """{"filter":"look"}""").at("held", "differ").s()); assertEquals("it rests until the person decides", 1, a.ask("session", """{"kind":"today"}""").jsonArray.size)
         // Without an answer from any AI nothing changes.
         reply = { _, _ -> null }
         try { a.ask("verify", """{"id":${a.id(1)}}"""); fail() } catch (e: AiTrouble) { }
@@ -460,5 +464,218 @@ class FlowTest {
         // When the new reader is bad and the old one is good, the old one stays.
         reply = { m, p -> if (p.startsWith("Copy the text")) (if ("3.5" in m) "নিচের কোন বানানটি শুদ্ধ" else "কিছুই না") else was(m, p) }
         offer().let { assertEquals("google/gemini-3.5-flash-lite", it[0].at("next", "model").s()); assertEquals("ok", it[0].at("state").s()); assertEquals("true", it[0].at("same").s()) }
+    }
+
+    // ---- the Add page and the work in the background ----
+
+    private fun Api.photo(name: String): Long { val f = ask("file", """{"sha":"$name","name":"$name.jpg","kind":"image","pages":1}""").s().toLong(); ask("pdfPart", """{"id":$f,"at":0,"data":"$b64","last":true}"""); return f }
+
+    /** Plays the web page that nobody sees: takes the next page, "reads" it and hands it over. Returns how many it did. */
+    private fun Api.help(who: String, text: (Long, Int) -> String, most: Int = 100): Int {
+        var n = 0
+        while (n < most) {
+            val t = ask("todoNext", """{"who":"$who"}""")
+            if (t !is JsonObject || "busy" in t) return n
+            call("page", buildJsonObject { listOf("batch", "file", "no").forEach { put(it, t.at(it)) }; put("todo", t.at("id")); put("part", 0); put("mode", "image"); put("whole", true); put("text", text(t.at("file").s().toLong(), t.at("no").s().toInt())); putJsonArray("images") { add(b64) } })
+            ask("todoDone", """{"id":${t.at("id").s()}}"""); n++
+        }
+        return n
+    }
+
+    private val many = listOf(
+        "লাল বাক্সের ভেতরে মোট কয়টি কলম রাখা ছিল? সাতটি আটটি নয়টি দশটি", "বিড়ালটি কোন গাছের ডালে উঠে বসেছিল? আমগাছ জামগাছ নিমগাছ বটগাছ", "গ্রামের মেলায় প্রথম পুরস্কার পেয়েছিল কে? রহিম করিম সালমা জব্বার", "ট্রেনটি স্টেশন ছাড়ে দুপুরের কত মিনিট আগে? পাঁচ পনেরো কুড়ি চল্লিশ",
+        "নৌকার মাঝি কোন ঘাটে যাত্রী নামিয়ে দেয়? উত্তরঘাট দক্ষিণঘাট পূর্বঘাট পশ্চিমঘাট", "বইমেলার তোরণ কী দিয়ে সাজানো হয়েছে? ফুল কাগজ বাঁশ কাপড়", "শিক্ষক ক্লাসে কোন রঙের খড়ি ব্যবহার করেন? সাদা হলুদ সবুজ বেগুনি", "ঝড়ের রাতে বিদ্যুৎ চলে গিয়েছিল কতক্ষণ? একঘণ্টা দুইঘণ্টা সারারাত আধঘণ্টা",
+        "দোকানদার চিনির দাম রাখলেন কেজিতে কত? নব্বই একশো একশোদশ একশোবিশ", "পাহাড়ের চূড়ায় পতাকা উড়িয়েছে কোন দল? অভিযাত্রী পর্বতারোহী স্কাউট সেনাদল", "খেলার মাঠে বৃষ্টি শুরু হয় কোন অর্ধে? প্রথমার্ধ দ্বিতীয়ার্ধ বিরতি অতিরিক্ত", "চিঠিটি ডাকঘরে পৌঁছায় সপ্তাহের কোন দিনে? রবিবার মঙ্গলবার বুধবার শুক্রবার"
+    ).mapIndexed { i, s -> val (q, o) = s.split("? "); Q(i + 1, "$q?", o.split(" "), "ক") }
+    private fun solveMany(p: String) = solve(p, many.associate { it.q to "ক" })
+
+    @Test fun thePhoneAndTheAiWorkSideBySide() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        val files = (0..3).map { a.photo("p$it") }
+        fun on(f: Long) = many.drop(files.indexOf(f) * 3).take(3)
+        reply = { _, p -> if (p.startsWith("Answer these")) solveMany(p) else if (p.startsWith("Each item")) """{"checks":[]}""" else page(on(files.first { f -> f !in done }.also { done += it })) }
+        a.ask("add", """{"items":[${files.joinToString(",") { """{"file":$it}""" }}],"makes":["mcq"],"way":"one","exam":{"name":"Food Department SI","year":2023}}""")
+        assertEquals("4", a.ask("status").at("phone").s()); assertEquals("nothing is given out before the start", "null", a.ask("todoNext", """{"who":"x"}""").toString())
+        a.ask("start"); Thread.sleep(300); assertEquals("the AI waits for the phone", Job.PREPARING, a.job.progress.stage); assertTrue(a.job.progress.running)
+        assertEquals(1, a.help("hidden", { f, _ -> phoneText(on(f)) }, 1))
+        // The first page is read while the others are still being prepared.
+        for (i in 1..50) { if (a.ask("home").at("questions").s() == "3") break; Thread.sleep(100) }
+        assertEquals("3", a.ask("home").at("questions").s()); assertEquals("3", a.ask("status").at("phone").s())
+        assertEquals("only one helper at a time", "true", a.ask("todoNext", """{"who":"screen"}""").at("busy").s())
+        assertEquals(3, a.help("hidden", { f, _ -> phoneText(on(f)) })); a.job.join()
+        assertEquals("Finished", a.job.progress.stage); assertNull(a.job.progress.message); assertEquals("12", a.ask("home").at("questions").s()); assertEquals("0", a.ask("home").at("unchecked").s())
+        a.ask("folders").at("exams").jsonArray.let { assertEquals(1, it.size); assertEquals("Food Department SI, 2023", it[0].at("title").s()) }
+        assertEquals("the photos themselves are not kept", 0, File(dir, "a/papers").list()!!.size)
+        assertNull("nothing is left to go on with", a.store.setting("work.on"))
+        assertEquals("Food Department SI", a.ask("exams").at("0", "name").s())
+        // The same page once more costs nothing: it waits until the person wants it.
+        val again = a.photo("again"); asked.clear(); a.ask("add", """{"items":[{"file":$again}],"makes":["mcq","written"],"way":"find"}"""); a.ask("start"); assertEquals(1, a.help("hidden", { _, _ -> phoneText(many.take(3)) })); a.job.join()
+        assertEquals(0, asked.size); assertEquals("1", a.ask("status").at("undecided").s()); assertEquals("true", a.ask("plan").at("pages", "0", "match", "same").s())
+        // Notes may well be wanted from the same page.
+        val third = a.photo("third"); reply = { _, p -> if (p.contains("\"notes\"")) """{"notes":[{"h":"শিরোনাম","l":["একটি [[তথ্য]]"]}]}""" else """{"checks":[{"id":1,"ok":true,"s":"bangla","t":1,"v":false}]}""" }
+        a.ask("add", """{"items":[{"file":$third}],"makes":["note"],"way":"none"}"""); a.ask("start"); a.help("hidden", { _, _ -> phoneText(many.take(3)) }); a.job.join(); assertEquals("13", a.ask("home").at("questions").s())
+    }
+    private val done = HashSet<Long>()
+
+    @Test fun aPageThatStopsThePhoneIsGivenUpAndTheRestGoesOn() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        val bad = a.photo("bad"); val good = a.photo("good")
+        reply = { _, p -> if (p.startsWith("Answer these")) solveMany(p) else page(many.take(2), "Test Officer Exam") }
+        a.ask("add", """{"items":[{"file":$bad},{"file":$good}],"makes":["mcq"]}"""); a.ask("start")
+        // Three times the helper takes the page and is never heard of again.
+        repeat(3) { val t = a.ask("todoNext", """{"who":"w"}"""); assertEquals(bad.toString(), t.at("file").s()); a.call("page", buildJsonObject { listOf("batch", "file", "no").forEach { put(it, t.at(it)) }; put("todo", t.at("id")); put("part", 0); put("mode", "image"); put("whole", true); put("text", "x"); putJsonArray("images") { add(b64) } }) }
+        assertEquals("half cut pages are not read", "0", a.ask("status").at("queued").s())
+        assertEquals(1, a.help("w", { _, _ -> phoneText(many.take(2)) })); a.job.join()
+        assertEquals("2", a.ask("home").at("questions").s()); assertEquals("1", a.ask("status").at("failed").s()); assertTrue(a.ask("failed").at("0", "problem").s().contains("stopped several times"))
+        assertEquals("nothing is left of the tries", 1, a.store.db.count("SELECT COUNT(*) FROM page"))
+        a.ask("retry"); assertEquals("1", a.ask("status").at("phone").s()); a.ask("todoDrop", """{"all":true}"""); assertEquals("0", a.ask("status").at("phone").s()); assertFalse(File(dir, "a/papers/$bad.img").exists())
+        // A file that is gone is no reason to stop either.
+        val lost = a.photo("lost"); File(dir, "a/papers/$lost.img").delete(); a.ask("add", """{"items":[{"file":$lost}],"makes":["mcq"]}"""); a.ask("start"); assertEquals(0, a.help("w", { _, _ -> "" })); a.job.join(); assertEquals("1", a.ask("status").at("failed").s())
+    }
+
+    @Test fun onlyTheWantedQuestionsAreTakenAndTheRestCanComeBack() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        val f = a.photo("mixed"); val other = many.takeLast(2).mapIndexed { i, q -> q.copy(n = i + 1) }
+        reply = { _, p ->
+            if (p.startsWith("Answer these")) solveMany(p)
+            else if (p.contains("listed below")) "{}"
+            else if (p.contains("wants only a part")) page(many.take(8)).dropLast(1) + ""","left":[{"n":"1-2","why":"another exam: 45th BCS"}]}"""
+            else page(many.take(8) + other)
+        }
+        a.ask("add", """{"items":[{"file":$f}],"makes":["mcq"],"way":"one","exam":{"name":"44th BCS","year":2022},"single":true,"high":5,"wish":"just add 1 to 5, skip another year questions"}"""); a.ask("start")
+        a.help("w", { _, _ -> phoneText(many.take(8) + other) }); a.job.join()
+        val prompt = asked.first { it.second.startsWith("These images") }.second
+        assertTrue(prompt, "“44th BCS, 2022”" in prompt && "up to 5" in prompt && "skip another year questions" in prompt && prompt.trimEnd().endsWith("}]}"))
+        assertEquals("the app itself keeps to the numbers", "5", a.ask("home").at("questions").s())
+        val out = a.ask("omitted"); assertEquals("1", a.ask("status").at("omitted").s()); assertEquals("mixed.jpg", out.at("0", "name").s())
+        assertEquals(listOf("1-2" to "another exam: 45th BCS", "6-8" to "outside up to 5"), out.at("0", "what").jsonArray.map { it.at("n").s() to it.at("why").s() })
+        // Bringing them back reads the page without limits and adds only what is missing.
+        a.ask("bringBack", """{"ids":[${out.at("0", "id").s()}]}"""); a.run()
+        assertEquals("10", a.ask("home").at("questions").s()); assertEquals("0", a.ask("status").at("omitted").s())
+        val exams = a.ask("folders").at("exams").jsonArray; assertEquals("questions 6 to 8 go on in the same exam, the others are another one", setOf(8, 2), exams.map { it.at("count").s().toInt() }.toSet()); assertEquals(1, exams.count { it.at("named").s() == "false" })
+        // Two exams with nearly the same name stay two when the person wrote them.
+        val b = a.photo("b"); reply = { _, p -> if (p.startsWith("Answer these")) solveMany(p) else page(listOf(many[8])) }
+        a.ask("add", """{"items":[{"file":$b}],"makes":["mcq"],"way":"one","exam":{"name":"Primary Assistant Teacher, phase 1","year":2023}}"""); a.ask("start"); a.help("w", { _, _ -> phoneText(listOf(many[8])) }); a.job.join()
+        val c = a.photo("c"); reply = { _, p -> if (p.startsWith("Answer these")) solveMany(p) else page(listOf(many[9])) }
+        a.ask("add", """{"items":[{"file":$c}],"makes":["mcq"],"way":"one","exam":{"name":"Primary Assistant Teacher, phase 2","year":2023}}"""); a.ask("start"); a.help("w", { _, _ -> phoneText(listOf(many[9])) }); a.job.join()
+        assertEquals(listOf("Primary Assistant Teacher, phase 2", "Primary Assistant Teacher, phase 1"), a.ask("exams").jsonArray.take(2).map { it.at("name").s() })
+    }
+
+    @Test fun aTextBecomesNotesWordsAndQuestions() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        val text = "মুজিবনগর সরকার শপথ নেয় ১৭ এপ্রিল ১৯৭১ সালে।\nপ্রধানমন্ত্রী ছিলেন তাজউদ্দীন আহমদ।"
+        reply = { _, p -> when {
+            p.contains("=== CARDS ===") || p.startsWith("Another AI made") -> { assertTrue("the checker sees the person's own text", "ছিলেন তাজউদ্দীন" in p); """{"checks":[{"id":1,"ok":true,"problem":null,"s":"bangladesh","t":3,"v":false},{"id":2,"ok":false,"problem":"The year is wrong.","s":"bangladesh","t":3,"v":false}]}""" }
+            p.startsWith("Answer these") -> solve(p, mapOf("মুজিবনগর সরকার কবে শপথ নেয়?" to "খ"))
+            else -> { assertTrue(p.endsWith("আহমদ।")); """{"questions":[{"n":null,"q":"মুজিবনগর সরকার কবে শপথ নেয়?","o":["১০ এপ্রিল ১৯৭১","১৭ এপ্রিল ১৯৭১","২৬ মার্চ ১৯৭১","১৬ ডিসেম্বর ১৯৭১"],"key":"খ","x":"শপথ হয় ১৭ এপ্রিল।","new":true}],
+                "notes":[{"h":"মুজিবনগর সরকার","l":["শপথ নেয় [[১৭ এপ্রিল ১৯৭১]]","প্রধানমন্ত্রী ছিলেন [[তাজউদ্দীন আহমদ"],"doubt":null},{"h":"আরেকটি","l":["ভুল [[তথ্য]]"]}],"words":[{"w":"বাদ পড়ে","m":"চাওয়া হয়নি"}]}""" }
+        } }
+        val r = a.call("addText", buildJsonObject { put("text", text); putJsonArray("makes") { add("note"); add("mcq") } }); assertEquals("1", r.at("pages").s()); a.run()
+        assertNull(a.job.progress.message); assertEquals("words were not asked for", "3", a.ask("home").at("questions").s())
+        val cards = a.ask("queue").at("ids").let { a.ask("cards", """{"ids":$it}""") }.jsonArray; val note = cards.first { it.at("text").s() == "মুজিবনগর সরকার" }; val bad = cards.first { it.at("text").s() == "আরেকটি" }; val mcq = cards.first { it.at("kind").s() == "mcq" }
+        assertEquals("a bracket without its partner is taken away", listOf("শপথ নেয় [[১৭ এপ্রিল ১৯৭১]]", "প্রধানমন্ত্রী ছিলেন তাজউদ্দীন আহমদ"), note.at("options").jsonArray.map { it.s() })
+        assertEquals("null", note.at("why").toString()); assertEquals("problem", bad.at("why").s()); assertEquals("The year is wrong.", bad.at("note").s()); assertEquals(text, note.at("own").s()); assertEquals("bangladesh", note.at("subject").s())
+        assertEquals("true", mcq.at("made").s()); assertEquals("VERIFIED", mcq.at("status").s()); assertEquals("ai", mcq.at("source").s()); assertEquals("All checks agree.", mcq.at("note").s())
+        // Clear notes are approved together with clear questions. The other one is corrected by the person.
+        val ready = a.ask("queue", """{"filter":"ready"}"""); assertEquals(2, ready.at("ids").jsonArray.size); assertEquals("1", ready.at("counts", "kinds", "mcq").s()); a.ask("approveMany", """{"ids":${ready.at("ids")}}""")
+        try { a.call("approve", buildJsonObject { put("id", bad.at("id")); putJsonArray("options") { add("  ") } }); fail() } catch (e: Refused) { }
+        a.call("approve", buildJsonObject { put("id", bad.at("id")); put("text", "নতুন শিরোনাম"); putJsonArray("options") { add("ঠিক [[তথ্য]]"); add("") } })
+        a.ask("folders").let { assertEquals("2", it.at("note").s()); assertEquals("0", it.at("word").s()); assertEquals(1, it.at("subjects").jsonArray.size) }; assertEquals("2", a.ask("list", """{"kind":"note"}""").at("total").s())
+        // Questions an AI wrote are asked in learning, but in a model test only when the person wants them.
+        assertEquals("0", a.ask("testChoices").at("all").s()); assertEquals("1", a.ask("testChoices").at("made").s()); try { a.ask("testModel", """{"count":5}"""); fail() } catch (e: Refused) { }
+        assertEquals(1, a.ask("testModel", """{"count":5,"made":true}""").at("items").jsonArray.size)
+        val s = a.ask("session", """{"kind":"today"}""").jsonArray; assertEquals(3, s.size); val n = s.first { it.at("kind").s() == "note" }; a.ask("answer", """{"id":${n.at("id").s()},"chosen":1,"ms":3000}"""); assertEquals("1", a.ask("progress").at("own", "met").s())
+        // The same text for the same purpose is noticed. For another purpose it is new.
+        val before = asked.size; assertTrue("had" in a.call("addText", buildJsonObject { put("text", text); putJsonArray("makes") { add("mcq"); add("note") } }).jsonObject); assertEquals(before, asked.size)
+        reply = { _, p -> if (p.startsWith("Another AI")) """{"checks":[{"id":1,"ok":true,"s":"english","t":7,"v":false},{"id":2,"ok":true,"s":"english","t":7,"v":false}]}""" else """{"words":[{"w":"Abandon","m":"পরিত্যাগ করা; to leave","s":["desert","forsake"],"a":null,"e":"null"},{"w":"abandon","m":"ত্যাগ","s":null,"a":"keep","e":null},{"w":"","m":"x"}]}""" }
+        a.call("addText", buildJsonObject { put("text", text); putJsonArray("makes") { add("word") } }); a.run()
+        val w = a.ask("queue", """{"kind":"word"}""").at("ids").jsonArray; assertEquals("the same word only once", 1, w.size); assertEquals(listOf("পরিত্যাগ করা; to leave", "desert, forsake", "keep", ""), a.ask("cards", """{"ids":$w}""").at("0", "options").jsonArray.map { it.s() })
+        // "Save as note" under an answered question.
+        reply = { _, p -> if (p.startsWith("Another AI")) """{"checks":[{"id":1,"ok":true}]}""" else { assertTrue(p, "উত্তর: ১৭ এপ্রিল ১৯৭১" in p && "ব্যাখ্যা:" in p); """{"notes":[{"h":"শপথ","l":["মুজিবনগর সরকারের শপথ [[১৭ এপ্রিল]]"]}]}""" } }
+        a.ask("noteFrom", """{"id":${mcq.at("id").s()}}"""); a.run(); assertEquals("1", a.ask("queue", """{"kind":"note"}""").at("counts", "ready").s()); assertTrue("had" in a.ask("noteFrom", """{"id":${mcq.at("id").s()}}""").jsonObject)
+        // Everything comes back from a backup, and joining the two adds nothing twice.
+        val bytes = a.keeper.fresh().second; val b = phone("b"); b.keeper.offer(bytes); b.ask("restore"); assertEquals(a.ask("list").toString(), b.ask("list").toString()); assertEquals(a.ask("cards", """{"ids":[${note.at("id").s()}]}""").toString(), b.ask("cards", """{"ids":[${note.at("id").s()}]}""").toString())
+        b.keeper.offer(bytes); b.ask("restore", """{"merge":true}"""); assertEquals(a.ask("home").at("questions").s(), b.ask("home").at("questions").s())
+    }
+
+    @Test fun aLongTextIsReadInPartsAndPrintedQuestionsAreOnlyCopied() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        val parts = mutableListOf<String>(); reply = { _, p -> if (p.startsWith("Answer these")) solveMany(p) else { synchronized(parts) { parts += p.substringAfter("=== PAGE ===\n") }; page(many.filter { it.q in p }) } }
+        val filler = "এটি একটি সাধারণ বাক্য যার কোনো প্রশ্ন নেই। ".repeat(12)
+        a.call("addText", buildJsonObject { put("text", many.joinToString("\n\n") { phoneText(listOf(it)) + "\n" + filler }); putJsonArray("makes") { add("mcq") } }); a.run()
+        assertTrue("the text has no options with letters, so the better AI is asked", asked.any { it.second.startsWith("The reader prepares") })
+        // With letters before the options it is clear that they only have to be copied, which costs less.
+        asked.clear(); val b = phone("letters"); b.ask("setKey", """{"provider":"openrouter","key":"k"}"""); b.call("addText", buildJsonObject { put("text", many.take(2).joinToString("\n") { q -> "${q.n}. ${q.q}\n" + q.o.mapIndexed { i, o -> "${"কখগঘ"[i]}) $o" }.joinToString(" ") }); putJsonArray("makes") { add("mcq") } }); b.run()
+        assertEquals("2", b.ask("home").at("questions").s()); assertTrue(asked.none { it.second.startsWith("The reader prepares") }); assertTrue(asked.first().let { "flash-lite" in it.first && it.second.startsWith("The text at the end") })
+        // It looked like questions, but there were none: now some are made.
+        reply = { _, p -> if (p.startsWith("The reader prepares")) """{"questions":[{"q":"নতুন প্রশ্নটি কী নিয়ে?","o":["এক","দুই","তিন","চার"],"key":"ক","new":true}]}""" else if (p.startsWith("Answer these")) solve(p, mapOf("নতুন প্রশ্নটি কী নিয়ে?" to "ক")) else """{"questions":[]}""" }
+        b.call("addText", buildJsonObject { put("text", "ক) প্রথম কথা\nখ) দ্বিতীয় কথা"); putJsonArray("makes") { add("mcq") } }); b.run(); assertEquals("3", b.ask("home").at("questions").s())
+        assertTrue("in ${parts.size} parts", parts.size in 2..3); assertTrue(parts.all { it.length <= 5000 }); assertEquals("12", a.ask("home").at("questions").s())
+        a.ask("cards", """{"ids":[${a.id(1)}]}""").at("0").let { assertEquals("false", it.at("made").s()); assertEquals("VERIFIED", it.at("status").s()); assertEquals("not from an exam", "null", it.at("seen", "0", "exam").toString()) }; assertEquals(0, a.ask("unnamed").at("exams").jsonArray.size)
+        try { a.call("addText", buildJsonObject { put("text", " \n "); putJsonArray("makes") { add("mcq") } }); fail() } catch (e: Refused) { }
+        try { a.call("addText", buildJsonObject { put("text", "abc"); putJsonArray("makes") { } }); fail() } catch (e: Refused) { }
+        try { phone("nokey").call("addText", buildJsonObject { put("text", "abc"); putJsonArray("makes") { add("note") } }); fail() } catch (e: AiTrouble) { assertEquals(Trouble.NO_KEY, e.kind) }
+    }
+
+    @Test fun theWorkWaitsForTheInternetAndGoesOnAfterAStop() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        var gone = true; reply = { m, p -> if (gone) GONE else normal(m, p, page(listOf(river, sum), "Test Officer Exam")) }
+        a.importPage(listOf(river, sum)); val ids = a.ask("plan").at("pages").jsonArray.map { it.at("id").s() }; a.ask("decide", """{"read":$ids}"""); a.ask("start")
+        for (i in 1..50) { if (a.job.progress.resting) break; Thread.sleep(50) }
+        assertEquals(Job.OFFLINE, a.job.progress.stage); assertTrue(a.job.progress.running && a.job.progress.resting)
+        gone = false; a.job.ring(); a.job.join(); assertEquals("Finished", a.job.progress.stage); assertEquals("2", a.ask("home").at("questions").s())
+        // Paused while it waits: it ends at once and is not started again by itself.
+        gone = true; a.importPage(listOf(color), "c.jpg"); val c = a.ask("plan").at("pages", "0", "id").s(); a.ask("decide", """{"read":[$c]}"""); a.ask("start"); for (i in 1..50) { if (a.job.progress.resting) break; Thread.sleep(50) }
+        a.ask("pause"); a.job.join(); assertEquals("Paused", a.job.progress.stage); assertFalse(a.resume()); assertNull(a.workAgain())
+        // The phone stops the whole app in the middle of the work. When it opens again, the work goes on.
+        a.store.set("work.on", "1"); val b = phone(); assertEquals("1", b.ask("status").at("queued").s()); b.ask("setKey", """{"provider":"openrouter","key":"k"}"""); gone = false; reply = { m, p -> normal(m, p, page(listOf(color), "Another Exam")) }
+        assertNotNull(b.workAgain()); assertTrue(b.resume()); b.job.join(); assertEquals("3", b.ask("home").at("questions").s()); assertFalse("done is done", b.resume())
+        // After a daily limit it goes on by itself when the new day begins.
+        reply = { _, _ -> null }; b.importPage(listOf(sum.copy(q = "নতুন একটি যোগফল কত হবে এখানে?")), "d.jpg"); val d = b.ask("plan").at("pages", "0", "id").s(); b.ask("decide", """{"read":[$d]}"""); b.run()
+        assertEquals("DAILY_LIMIT", b.ask("status").at("trouble").s()); val at = b.ask("status").at("again").s().toLong(); assertTrue(at > System.currentTimeMillis()); assertFalse("not before", b.resume()); assertTrue(b.workAgain()!! >= at)
+        val later = phone(now = { Instant.ofEpochMilli(at + 1000) }); later.ask("setKey", """{"provider":"openrouter","key":"k"}"""); reply = { m, p -> normal(m, p, page(listOf(sum.copy(q = "নতুন একটি যোগফল কত হবে এখানে?")))) }; assertTrue(later.resume()); later.job.join(); assertEquals("4", later.ask("home").at("questions").s())
+    }
+
+    @Test fun moreCanBeAddedWhileTheWorkRuns() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        val gate = java.util.concurrent.CountDownLatch(1); reply = { m, p -> if (p.startsWith("Answer these")) { gate.await(); solveMany(p) } else page(many.filter { it.q in p }) }
+        fun text(q: Q) = a.call("addText", buildJsonObject { put("text", phoneText(listOf(q))); putJsonArray("makes") { add("mcq") } })
+        text(many[0]); a.ask("start"); for (i in 1..50) { if (asked.any { it.second.startsWith("Answer these") }) break; Thread.sleep(40) }
+        text(many[1]); a.ask("start"); a.ask("pause"); a.ask("start"); gate.countDown(); a.job.join()
+        assertEquals("Finished", a.job.progress.stage); assertEquals("2", a.ask("home").at("questions").s()); assertEquals("0", a.ask("home").at("unchecked").s()); assertEquals("2", a.ask("status").at("added").s())
+    }
+
+    @Test fun questionsAndNotesFromOnePageComeFromTwoRequests() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}"""); val f = a.photo("both")
+        reply = { _, p -> when { p.startsWith("Answer these") -> solveMany(p); p.startsWith("Another AI") -> """{"checks":[{"id":1,"ok":true}]}"""; p.startsWith("The reader prepares") -> """{"questions":[{"n":null,"q":"এটি এখানে চাওয়া হয়নি?","o":["ক","খ"],"key":"ক","new":true}],"notes":[{"h":"শিরোনাম","l":["একটি [[তথ্য]]"]}]}"""; else -> page(many.take(3)) } }
+        a.ask("add", """{"items":[{"file":$f}],"makes":["mcq","note"],"way":"one","exam":{"name":"Food Department SI","year":2023}}"""); a.ask("start"); a.help("w", { _, _ -> phoneText(many.take(3)) }); a.job.join()
+        val read = asked.single { it.second.startsWith("These images") }; val made = asked.single { it.second.startsWith("The reader prepares") }
+        assertTrue("copying is cheap: $read", "flash-lite" in read.first); assertFalse("writing needs a better one: ${made.first}", "lite" in made.first); assertTrue("\"notes\":" in made.second && "\"questions\":" !in made.second)
+        assertEquals("4", a.ask("home").at("questions").s()); assertEquals("3", a.ask("folders").at("exams", "0", "count").s())
+        // While the AI is at work, Review shows only what it has checked.
+        a.store.db.run("UPDATE question SET checked = 0 WHERE kind = 'mcq'"); a.desk.queue(Json.parseToJsonElement("{}").jsonObject, true).let { assertEquals("3", it.at("counts", "checking").s()); assertEquals("1", it.at("counts", "all").s()) }
+        assertEquals("3", a.ask("queue", """{"filter":"look"}""").at("held", "open").s())
+        assertTrue(a.ask("estimate", """{"questions":10,"letters":900,"make":true}""").at("cost").s().toDouble() > a.ask("estimate", """{"questions":10,"letters":900}""").at("cost").s().toDouble())
+    }
+
+    @Test fun pagesReadTogetherComeBackTogether() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}"""); val f = a.ask("pdf", """{"sha":"p9","name":"paper.pdf","pages":8}""").at("id").s().toLong(); a.ask("pdfPart", """{"id":$f,"at":0,"data":"$b64","last":true}""")
+        reply = { _, p -> if (p.startsWith("Answer these")) solveMany(p) else if ("wants only a part" in p) page(many.filter { it.q in p && it.n <= 2 }).dropLast(1) + ""","left":[{"n":"3-4","why":"other numbers"}]}""" else page(many.filter { it.q in p }) }
+        a.ask("add", """{"items":[{"file":$f,"pages":[1,2,3,4]}],"makes":["mcq"],"way":"one","exam":{"name":"44th BCS","year":2022},"high":2}"""); a.ask("start")
+        var n = 0; while (true) { val t = a.ask("todoNext", """{"who":"w"}"""); if (t !is JsonObject) break; val no = t.at("no").s().toInt(); a.call("page", buildJsonObject { listOf("batch", "file", "no").forEach { put(it, t.at(it)) }; put("todo", t.at("id")); put("part", 0); put("mode", "text"); put("whole", true); put("text", phoneText(listOf(many[no - 1]))); putJsonArray("images") { add(b64) } }); if (++n == 4) a.job.let { } ; a.ask("todoDone", """{"id":${t.at("id").s()}}""") }
+        a.job.join(); assertEquals("2", a.ask("home").at("questions").s())
+        val out = a.ask("omitted").jsonArray; val ids = out.map { it.at("id").s() }; a.ask("bringBack", """{"ids":$ids}"""); a.run()
+        assertEquals("4", a.ask("home").at("questions").s()); assertEquals("0", a.ask("status").at("omitted").s()); assertEquals(1, a.ask("folders").at("exams").jsonArray.size)
+        assertEquals("44th BCS", a.ask("pdfInfo", """{"id":$f}""").at("last", "exam", "name").s())
+    }
+
+    @Test fun aStartDuringTheLastStepGetsARoundOfItsOwn() {
+        // The phone is told about the end of one round before it hears of the next one.
+        val db = JdbcDb(File(dir, "x.db"), File(dir, "y.db")); Schema.prepare(db); val store = Store(db) { Instant.now() }; val calls = java.util.Collections.synchronizedList(mutableListOf<String>()); val gate = java.util.concurrent.CountDownLatch(1)
+        lateinit var job: Job; val files = Folder(File(dir, "f")); val ai = Ai(db, PlainKeys(), { Instant.now() }, emptyMap(), false); job = Job(store, ai, files); val papers = Papers(store, files); job.prep = Prep(store, files, files, papers, Planner(store, ai), { true }, { })
+        val end = { calls += "end"; if (calls.size == 2) gate.await() }
+        job.start({ calls += "begin" }, end); for (i in 1..100) { if (calls.size == 2) break; Thread.sleep(10) }
+        job.start({ calls += "never" }, { calls += "never" }); assertTrue("the screen sees at once that it runs", job.progress.running); gate.countDown(); job.join()
+        assertEquals(listOf("begin", "end", "begin", "end"), calls); assertFalse(job.progress.running)
     }
 }

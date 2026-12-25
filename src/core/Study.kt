@@ -29,10 +29,13 @@ data class Goals(val fresh: Int, val test: Int, val cap: Int, val desk: Int, val
 /** The daily plan, the learning sessions and what every answer means for the next time. */
 class Study(private val store: Store, private val random: Random = Random.Default) {
     private val db = store.db
+    val mix = Mix(store)
 
     companion object {
-        /** Approved, with a right answer: the only questions that may be learned or tested. */
+        /** Approved questions with options and a right answer: the only ones for tests, pop-ups and the home screen. */
         const val USABLE = "q.review = 1 AND q.kind = 'mcq' AND q.answer IS NOT NULL AND q.status <> 'NO_CORRECT_OPTION'"
+        /** Everything that can be learned: also notes, words, and written questions that have an answer. */
+        const val LEARN = "($USABLE OR (q.review = 1 AND (q.kind IN ('note', 'word') OR (q.kind = 'written' AND q.explanation IS NOT NULL))))"
         const val AWAY = 3
         const val STUBBORN = 5
         private const val COUNTED = "mode <> 'again'"
@@ -83,8 +86,8 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
         val away = away(work)
         val freshDone = db.count("SELECT COUNT(*) FROM card WHERE first = $t")
         val oldDone = db.count("SELECT COUNT(DISTINCT question_id) FROM answer WHERE day = $t AND mode IN ('review', 'popup')")
-        val due = db.count("SELECT COUNT(*) FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND c.due <= $t AND c.last < $t AND $USABLE")
-        val unseen = db.count("SELECT COUNT(*) FROM question q WHERE $USABLE AND NOT EXISTS (SELECT 1 FROM card c WHERE c.question_id = q.id)")
+        val due = db.count("SELECT COUNT(*) FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND c.due <= $t AND c.last < $t AND $LEARN")
+        val unseen = db.count("SELECT COUNT(*) FROM question q WHERE $LEARN AND NOT EXISTS (SELECT 1 FROM card c WHERE c.question_id = q.id)")
         // After days away, or with a pile of old questions, the day is made smaller instead of larger.
         val back = away >= AWAY
         val cap = if (back) maxOf(10, g.cap / 3) else g.cap
@@ -115,12 +118,14 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
 
     // ---- choosing questions ----
 
-    private fun show(q: Question) = Shown(q, Shuffle.order(q.options, q.explanation, random))
+    private fun show(q: Question) = Shown(q, if (q.kind == Kind.MCQ) Shuffle.order(q.options, q.explanation, random) else q.options.indices.toList())
 
     /** kind: today, more (beyond the goal), mistakes, or a subject code for free practice. */
     fun session(kind: String, size: Int = 10): List<Shown> {
         val t = today(); val p = plan()
-        if (kind == "mistakes") return store.questions(", card c WHERE c.question_id = q.id AND $USABLE AND c.hold = 0 AND (c.lapses > 0 OR c.stability < 2) AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t) ORDER BY c.lapses DESC, c.stability LIMIT 60").shuffled(random).take(size).map(::show)
+        if (kind == "mistakes") return store.questions(", card c WHERE c.question_id = q.id AND $LEARN AND c.hold = 0 AND (c.lapses > 0 OR c.stability < 2) AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t) ORDER BY c.lapses DESC, c.stability LIMIT 60").shuffled(random).take(size).map(::show)
+        // One folder: first what is due or new, then the rest.
+        if (kind in Kind.ALL) return store.questions("LEFT JOIN card c ON c.question_id = q.id WHERE $LEARN AND q.kind = ? AND COALESCE(c.hold, 0) = 0 AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t) ORDER BY CASE WHEN c.due <= $t THEN 0 WHEN c.question_id IS NULL THEN 1 ELSE 2 END, RANDOM() LIMIT $size", kind).shuffled(random).map(::show)
         if (Subjects.find(kind) != null) return store.questions("WHERE $USABLE AND q.subject = ? AND q.id NOT IN (SELECT question_id FROM answer WHERE day = $t) ORDER BY RANDOM() LIMIT $size", kind).map(::show)
         val more = kind == "more"
         var olds = due(if (more) size else minOf(size, (p.oldTarget - p.oldDone).coerceAtLeast(0)), p)
@@ -147,30 +152,39 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
 
     private fun due(n: Int, p: Plan): List<Question> {
         if (n <= 0) return emptyList()
-        val rows = db.query("SELECT c.question_id, c.stability, c.last FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND c.due <= ${p.day} AND c.last < ${p.day} AND $USABLE") { it.long(0) to Fsrs.recall(p.day - it.long(2), it.real(1)) }
+        val rows = db.query("SELECT c.question_id, c.stability, c.last FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND c.due <= ${p.day} AND c.last < ${p.day} AND $LEARN") { it.long(0) to Fsrs.recall(p.day - it.long(2), it.real(1)) }
         // With more waiting than fits, the ones still best remembered come first: they are quick, and none of them is lost.
         val ids = (if (p.eased || p.full) rows.sortedByDescending { it.second } else rows.shuffled(random)).take(n).map { it.first }
         return ids.mapNotNull(store::question)
     }
 
-    /** New questions: subjects in the balance of the exam, often-asked questions first, those approved today last. */
+    /**
+     * New things to learn. Questions come in the subject balance of the person's papers, often-asked ones first, those approved today last.
+     * Notes and words the person has added get at least every third place, the oldest first.
+     */
     private fun fresh(n: Int): List<Question> {
         if (n <= 0) return emptyList()
         val dayStart = LocalDate.ofEpochDay(today()).atTime(3, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val unseen = "NOT EXISTS (SELECT 1 FROM card c WHERE c.question_id = q.id)"
+        val cards = db.query("SELECT q.id FROM question q WHERE $LEARN AND q.kind <> 'mcq' AND $unseen ORDER BY COALESCE(q.reviewed, q.created), q.id LIMIT $n") { it.long(0) }
         class New(val id: Long, val subject: String, val asked: Int, val late: Boolean, val chance: Double)
-        val all = db.query("SELECT q.id, COALESCE(q.subject, 'other'), (SELECT COUNT(DISTINCT s.exam_id) FROM seen s WHERE s.question_id = q.id), COALESCE(q.reviewed, 0) FROM question q WHERE $USABLE AND NOT EXISTS (SELECT 1 FROM card c WHERE c.question_id = q.id)") {
+        val all = db.query("SELECT q.id, COALESCE(q.subject, 'other'), (SELECT COUNT(DISTINCT s.exam_id) FROM seen s WHERE s.question_id = q.id), COALESCE(q.reviewed, 0) FROM question q WHERE $USABLE AND $unseen") {
             New(it.long(0), it.text(1)!!, it.int(2), it.long(3) >= dayStart, random.nextDouble())
         }
         val shelves = all.groupBy { it.subject }.mapValues { (_, v) -> v.sortedWith { x, y -> compareValues(x.late, y.late).let { c -> if (c != 0) c else y.asked.compareTo(x.asked).let { d -> if (d != 0) d else x.chance.compareTo(y.chance) } } }.toMutableList() }
-        val had = HashMap(db.query("SELECT COALESCE(q.subject, 'other'), COUNT(*) FROM card c JOIN question q ON q.id = c.question_id GROUP BY 1") { it.text(0)!! to it.int(1) }.toMap())
-        val out = mutableListOf<Long>()
-        while (out.size < n) {
+        val had = HashMap(db.query("SELECT COALESCE(q.subject, 'other'), COUNT(*) FROM card c JOIN question q ON q.id = c.question_id WHERE q.kind = 'mcq' GROUP BY 1") { it.text(0)!! to it.int(1) }.toMap())
+        val weights = mix.weights()
+        val mcq = mutableListOf<Long>()
+        while (mcq.size < n) {
             val open = shelves.filterValues { it.isNotEmpty() }
             if (open.isEmpty()) break
-            // The subject furthest behind its share of the exam is next.
-            val s = open.keys.minByOrNull { ((had[it] ?: 0) + 1.0) / (Tests.BCS[it] ?: 5) }!!
-            out += open.getValue(s).removeAt(0).id; had[s] = (had[s] ?: 0) + 1
+            // The subject furthest behind its share is next.
+            val s = open.keys.minByOrNull { ((had[it] ?: 0) + 1.0) / maxOf(weights[it] ?: 0.0, Mix.LEAST) }!!
+            mcq += open.getValue(s).removeAt(0).id; had[s] = (had[s] ?: 0) + 1
         }
+        val own = minOf(cards.size, maxOf((n + 2) / 3, n - mcq.size)); val a = cards.take(own).iterator(); val b = mcq.take(n - own).iterator()
+        val out = mutableListOf<Long>()
+        while (a.hasNext() || b.hasNext()) out += if (a.hasNext() && (out.size % 3 == 0 || !b.hasNext())) a.next() else b.next()
         return out.mapNotNull(store::question)
     }
 
@@ -182,12 +196,12 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
     class Outcome(val days: Int, val mode: String, val answerId: Long, val stubborn: Boolean)
 
     /**
-     * Records an answer. [feel]: "guess" counts like a wrong answer, "easy" gives a longer pause.
+     * Records an answer. For notes, words and written questions [chosen] is 1 when the person knew it, else 0. [feel]: "guess" counts like a wrong answer, "easy" gives a longer pause.
      * [mode]: session, again (repeated in the same session), popup, test or model.
      */
     fun answer(id: Long, chosen: Int?, feel: String?, ms: Long, mode: String): Outcome = db.together {
         val q = store.question(id) ?: throw Refused("This question no longer exists.")
-        val right = chosen != null && chosen == q.answer
+        val right = chosen != null && if (q.kind == Kind.MCQ) chosen == q.answer else chosen == 1
         val grade = when { !right || feel == "guess" -> Fsrs.AGAIN; feel == "easy" -> Fsrs.EASY; else -> Fsrs.GOOD }
         val t = today(); val c = card(id)
         val kind = when (mode) { "session" -> if (c == null) "learn" else "review"; else -> mode }

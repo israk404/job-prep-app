@@ -6,6 +6,7 @@ import { learn } from './learn.js';
 import { daily, test, tests } from './test.js';
 import { review, names } from './review.js';
 import { add, pdf, take, preparing } from './add.js';
+import { standIn } from './work.js';
 import { bank, folder, question } from './bank.js';
 import { progress, stubborn } from './progress.js';
 import { settings } from './settings.js';
@@ -43,7 +44,7 @@ async function go(keep) {
     count(tab);
   } catch (e) { if (mine === shown) { document.body.classList.remove('focus'); screen.replaceChildren(h('h1', 'This screen could not open'), h('p', e.message), btn('Try again', () => go(), 'main')); } }
 }
-async function count(tab) { const n = (await api('queue', { filter: 'all' })).counts.all; if (n !== badge) { badge = n; drawTabs(tab); } }
+async function count(tab) { const n = await api('waiting'); if (n !== badge) { badge = n; drawTabs(tab); } }
 addEventListener('desk', e => { badge = e.detail; drawTabs('review'); });
 addEventListener('hashchange', () => { hush(); go(); });
 
@@ -70,11 +71,12 @@ window.phoneBack = () => {
   if (d) { d.close(); return true; }
   const [id] = here();
   if (id === 'today') return false;
-  if (TABS[id] || ['learn', 'daily', 'test', 'tests'].includes(id) || id === 'settings' && !here()[1]) location.hash = 'today'; else if (id === 'settings') location.hash = here()[1] === 'aiupdate' ? 'settings/ai' : 'settings'; else if (id === 'pdf') location.hash = 'add'; else history.back();
+  if (TABS[id] && !(id === 'add' && here()[1]) || ['learn', 'daily', 'test', 'tests'].includes(id) || id === 'settings' && !here()[1]) location.hash = 'today'; else if (id === 'settings') location.hash = here()[1] === 'aiupdate' ? 'settings/ai' : 'settings'; else if (id === 'pdf' || id === 'add') location.hash = 'add'; else history.back();
   return true;
 };
 addEventListener('unhandledrejection', e => say(e.reason?.message ?? 'Something went wrong'));
 await go();
 device('refresh');
+standIn();
 api('backupDue').then(w => w && say(w)).catch(e => say(e.message));
 fromOtherApps();

@@ -88,11 +88,44 @@ class StudyTest {
     }
 
     @Test fun testsFollowTheExamSplit() {
-        val plenty = Tests.BCS.keys.associateWith { 500 }
-        assertEquals(Tests.BCS, Tests.split(200, Tests.BCS, plenty))
-        assertEquals(50, Tests.split(50, Tests.BCS, plenty).values.sum()); assertTrue(Tests.split(50, Tests.BCS, plenty).values.all { it >= 2 })
+        val bcs = Mix.BCS.mapValues { it.value.toDouble() }
+        val plenty = Mix.BCS.keys.associateWith { 500 }
+        assertEquals(Mix.BCS, Tests.split(200, bcs, plenty))
+        assertEquals(50, Tests.split(50, bcs, plenty).values.sum()); assertTrue(Tests.split(50, bcs, plenty).values.all { it >= 2 })
         val few = plenty + ("bangla" to 3)
-        assertEquals(3, Tests.split(100, Tests.BCS, few)["bangla"]); assertEquals(100, Tests.split(100, Tests.BCS, few).values.sum())
+        assertEquals(3, Tests.split(100, bcs, few)["bangla"]); assertEquals(100, Tests.split(100, bcs, few).values.sum())
+    }
+
+    @Test fun theMixMovesTowardThePersonsOwnPapers() {
+        val a = app(dir, null); val db = a.store.db; val mix = Mix(a.store)
+        assertEquals("nobody has added a paper yet", 100.0, mix.weights().values.sum(), 1e-6); assertEquals(0, mix.paperCount())
+        for ((name, w) in listOf(Mix.BCS, Mix.BANK, Mix.PRIMARY).map { it.toString() to it }) assertTrue(name, w.values.sum() in 90..210)
+        val start = mix.weights()
+        fun paper(id: Int, parts: Map<String, Int>) { db.run("INSERT INTO exam(id, name, year, created) VALUES(?, ?, 2024, 0)", id, "Paper $id"); var n = 0; for ((s, k) in parts) repeat(k) { val q = id * 1000L + n++; db.run("INSERT INTO question(id, kind, text, options, answer, status, subject, checked, review, created) VALUES(?, 'mcq', 'x', '[]', 0, 'VERIFIED', ?, 1, 1, 0)", q, s); db.run("INSERT INTO seen(question_id, exam_id, page_id, number) VALUES(?, ?, 1, ?)", q, id, n) } }
+        paper(1, mapOf("bangla" to 5, "math" to 4)); assertEquals("too small to tell anything", 0, mix.paperCount())
+        for (i in 2..10) paper(i, mapOf("technical" to 40, "english" to 20, "math" to 20))
+        val now = mix.weights(); assertEquals(9, mix.paperCount()); assertEquals(100.0, now.values.sum(), 1e-6)
+        assertTrue("half of these papers is technical: $now", now.getValue("technical") > 35); assertTrue(now.getValue("bangla") < start.getValue("bangla") / 2); assertTrue("nothing disappears", now.getValue("bangla") > 0)
+        assertEquals(30.0, mix.weights("bcs").getValue("bangla") * 2, 1e-6); assertEquals(25.0, mix.weights("bank").getValue("english"), 1e-6)
+    }
+
+    @Test fun notesAndWordsAreLearnedBetweenTheQuestions() {
+        var now = LocalDateTime.of(2027, 1, 1, 20, 0).atZone(ZoneId.systemDefault()).toInstant()
+        val store = app(dir, null, { now }).store; fill(store, 200); val study = Study(store, Random(3)); val tests = Tests(store, study, Random(3))
+        fun card(kind: String, text: String, lines: List<String>, why: String? = null) = store.db.insert("INSERT INTO question(kind, text, options, status, explanation, checked, review, reviewed, created, made) VALUES(?, ?, ?, 'VERIFIED', ?, 1, 1, 0, 0, 1)", kind, text, lines.packed(), why)
+        val note = card("note", "মুজিবনগর সরকার", listOf("শপথ নেয় [[১৭ এপ্রিল ১৯৭১]]")); val words = (1..9).map { card("word", "word$it", listOf("অর্থ $it", "", "", "")) }
+        val open = card("written", "ভাবসম্প্রসারণ লিখুন", emptyList()); val written = card("written", "প্রশ্নটির উত্তর দিন", listOf("এক", "দুই"), "আদর্শ উত্তর")
+        assertEquals("a written question without an answer cannot be learned yet", 211, study.plan().unseen)
+        val first = study.session("today"); assertEquals(10, first.size); assertEquals("a third are the person's own", 4, first.count { it.question.kind != "mcq" }); assertTrue(first.none { it.question.id == open })
+        assertTrue("the lines of a note keep their order", first.filter { it.question.kind == "word" }.all { it.order == listOf(0, 1, 2, 3) })
+        for (s in first) study.answer(s.question.id, if (s.question.kind == "mcq") s.question.answer else 1, null, 4000, "session")
+        assertEquals(10, study.plan().freshDone)
+        val known = store.db.count("SELECT COUNT(*) FROM card WHERE lapses = 0"); assertEquals(10, known)
+        val again = study.answer(note, 0, null, 4000, "session"); assertEquals("not known: it comes back tomorrow", 1, again.days); assertTrue(study.answer(words[8], 1, null, 4000, "session").days >= 1)
+        now = now.plusSeconds(86400); assertTrue(study.session("today").any { it.question.id == note })
+        assertEquals(listOf("word"), study.session("word").map { it.question.kind }.distinct()); assertEquals(listOf(written), study.session("written").map { it.question.id })
+        // Tests, pop-ups and the home screen ask only questions with options.
+        assertTrue(tests.items(tests.daily()).all { it.shown.question.kind == "mcq" }); store.set("pop.on", "1"); repeat(20) { store.set("pop.open", null); study.popup()?.let { assertEquals("mcq", it.question.kind) } }
     }
 
     @Test fun questionsAreFoundOnTheirPage() {
@@ -115,7 +148,7 @@ class StudyTest {
     @After fun close() { dir.deleteRecursively() }
 
     private fun fill(store: Store, n: Int) = store.db.together {
-        val subjects = Tests.BCS.keys.toList()
+        val subjects = Mix.BCS.keys.toList()
         repeat(n) { i -> store.db.run("INSERT INTO question(kind, text, options, answer, status, subject, topic, checked, review, reviewed, created) VALUES('mcq', ?, ?, ?, 'VERIFIED', ?, 'x', 1, 1, ${store.now().toEpochMilli() - 86400000L}, 0)", "প্রশ্ন নম্বর $i কোনটি?", listOf("এক $i", "দুই $i", "তিন $i", "চার $i").packed(), i % 4, subjects[i % subjects.size]) }
     }
 

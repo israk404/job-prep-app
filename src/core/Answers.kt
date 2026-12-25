@@ -34,7 +34,8 @@ object Answers {
         }
     }
 
-    fun decide(printed: PrintedKey, a: Solved?, b: Solved?, stronger: Solved?): Decision {
+    /** [made]: the first answer comes from the AI that wrote the question, not from a printed source. */
+    fun decide(printed: PrintedKey, a: Solved?, b: Solved?, stronger: Solved?, made: Boolean = false): Decision {
         val votes = listOfNotNull(a, b, stronger)
         fun letter(i: Int?) = if (i == null) "no option" else Reading.LETTERS[i].toString()
         if (votes.isEmpty()) return Decision(Status.NEEDS_REVIEW, (printed as? PrintedKey.Option)?.index, "Not checked by an AI yet.")
@@ -42,10 +43,10 @@ object Answers {
             is PrintedKey.Option -> {
                 val p = printed.index
                 val against = votes.filter { it.option != p }
-                if (against.isEmpty()) return Decision(Status.VERIFIED, p, "Printed answer confirmed.")
-                if (stronger?.option == p) return Decision(Status.VERIFIED, p, "One AI disagreed, but the stronger check confirmed the printed answer.")
+                if (against.isEmpty()) return Decision(Status.VERIFIED, p, if (made) "All checks agree." else "Printed answer confirmed.")
+                if (stronger?.option == p) return Decision(Status.VERIFIED, p, "One AI disagreed, but the stronger check confirmed " + if (made) "this answer." else "the printed answer.")
                 val other = against.map { it.option }.distinct().joinToString(" or ") { letter(it) }
-                return Decision(Status.NEEDS_REVIEW, p, "The source says ${letter(p)}, but the AI check says $other.")
+                return Decision(Status.NEEDS_REVIEW, p, (if (made) "The AI that made this question says" else "The source says") + " ${letter(p)}, but the AI check says $other.")
             }
             PrintedKey.NoCorrectOption -> {
                 val same = votes.map { it.option }.distinct()
@@ -67,7 +68,7 @@ object Answers {
         }
     }
 
-    private const val CHANGES = "\"v\" is true when the right answer can become wrong as years pass, such as who holds an office, the latest record, rank, price, population, budget or number of members. Otherwise it is false.\n"
+    internal const val CHANGES = "\"v\" is true when the right answer can become wrong as years pass, such as who holds an office, the latest record, rank, price, population, budget or number of members. Otherwise it is false.\n"
 
     fun solvePrompt(items: List<ToSolve>): String = buildString {
         append("Answer these multiple-choice questions from Bangladeshi job exams. Work each one out yourself; calculate carefully where needed.\n")
@@ -98,7 +99,7 @@ object Answers {
         }.toMap()
     }
 
-    private fun filed(r: JsonObject): Filed {
+    internal fun filed(r: JsonObject): Filed {
         val subject = Subjects.find(r["s"].text())
         return Filed(subject?.code, subject?.topics?.getOrNull((r["t"].int() ?: 0) - 1), r["v"].text()?.let { it.equals("true", true) })
     }

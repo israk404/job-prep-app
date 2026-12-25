@@ -177,4 +177,41 @@ class LogicTest {
         val left = own.without(own.jobs.getValue(Role.JUDGE).toSet(), own); assertTrue(Role.entries.all { left.jobs.getValue(it).isNotEmpty() })
         assertEquals(Price(1.50, 7.50), left.price(Model("openrouter", "google/gemini-3.8-flash")))
     }
+
+    @Test fun theNoticeSaysWhatMatters() {
+        assertEquals("Reading pages, 13 of 40", WorkNotice.running(Progress(true, "Reading pages", 12, 40, added = 35)).title); assertTrue(WorkNotice.running(Progress(true, "Reading pages", 12, 40, added = 35)).text.startsWith("35 new so far"))
+        assertEquals("Reading pages, 40 of 40", WorkNotice.running(Progress(true, "Reading pages", 40, 40)).title); assertEquals(0, WorkNotice.running(Progress(true, Job.OFFLINE, 3, 9, resting = true)).total)
+        assertNull("the person pressed Pause", WorkNotice.ended(Progress(false, "Paused", trouble = Trouble.STOPPED), null))
+        WorkNotice.ended(Progress(false, "Finished", added = 1), null)!!.let { assertEquals("1 new in Review", it.title); assertEquals("review", it.open) }
+        assertTrue(WorkNotice.ended(Progress(false, "Stopped", trouble = Trouble.DAILY_LIMIT, added = 5), 1_798_200_000_000)!!.text.contains("by itself at"))
+        assertEquals("No credit left.", WorkNotice.ended(Progress(false, "Stopped", trouble = Trouble.NO_CREDIT, message = "No credit left.\nmore"), null)!!.text)
+    }
+
+    @Test fun hiddenWordsKeepTheirBrackets() {
+        assertEquals("শপথ নেয় [[১৭ এপ্রিল]]।", Notes.tidy(" শপথ নেয় [[১৭ এপ্রিল]]। ")); assertEquals("এক দুই তিন", Notes.tidy("এক [[দুই তিন")); assertEquals("এক দুই", Notes.tidy("এক]] দুই[["))
+        assertEquals("[[এক]] ও [[দুই]]", Notes.tidy("[[ এক ]] ও [[দুই]]")); assertEquals("ক  খ", Notes.tidy("ক [[ ]] খ")); assertEquals("এক ও দুই", Notes.plain("[[এক]] ও [[দুই]]")); assertTrue(Notes.hides("[[ক]]")); assertFalse(Notes.hides("ক"))
+    }
+
+    @Test fun onlyWhatIsAskedForStandsInThePrompt() {
+        val note = Making.prompt("typed", listOf("একটি লাইন"), null, setOf(Kind.NOTE), Limits(), true)
+        assertTrue("\"notes\":" in note && "\"words\":" !in note && "\"questions\":" !in note); assertTrue(note.endsWith("একটি লাইন"))
+        val paper = Making.prompt("image", listOf("x"), null, setOf(Kind.MCQ, Kind.NOTE), Limits(ExamHeading("44th BCS", null, 2022), 1, 100, "skip the rest"), false)
+        assertTrue("no new questions from the pages of an exam", "make some from its facts" !in paper); assertTrue("1 to 100" in paper && "44th BCS, 2022" in paper && "skip the rest" in paper && "=== PAGE" !in paper)
+        assertTrue("make some from its facts" in Making.prompt("typed", listOf("x"), null, setOf(Kind.MCQ), Limits(), true))
+        assertTrue("Leave out written-exam questions" in Reading.imagePrompt(setOf(Kind.MCQ))); assertTrue("\"left\"" !in Reading.imagePrompt()); assertTrue(Limits(low = 5).outside(4) && !Limits(low = 5).outside(5) && !Limits(low = 5).outside(null))
+        assertTrue(Reading.hasOptions("১. দেশের রাজধানী?\nক) ঢাকা খ) খুলনা")); assertTrue(Reading.hasOptions("1. Capital? (a) Dhaka (b) Khulna")); assertFalse(Reading.hasOptions("ঢাকা খুলনার চেয়ে বড়। কলম খাতা।")); assertFalse(Reading.hasOptions("a. only one point"))
+        assertFalse("no pictures come with a pasted text", "images" in Reading.typedPrompt(listOf("x"), null))
+        // An empty or broken reply is told apart from one that holds nothing.
+        assertNull(Reading.parse("{\"answer\":1}")); assertTrue(Reading.parse("{\"notes\":[],\"words\":[]}")!!.empty)
+    }
+
+    @Test fun theDiaryStaysShortAndHoldsNoKeys() {
+        val f = java.io.File.createTempFile("diary", ".txt"); val d = Diary(f) { java.time.LocalDateTime.of(2026, 12, 26, 9, 5, 7) }; f.delete()
+        assertEquals("", d.last(5))
+        d.add("problem: 401 for ${"made-up-key-1".repeat(3)}\nsecond line"); d.add("service not allowed now: android.app.ForegroundServiceStartNotAllowedException")
+        assertEquals("26 Dec 09:05:07  problem: 401 for (hidden) second line\n26 Dec 09:05:07  service not allowed now: android.app.ForegroundServiceStartNotAllowedException", d.last(5))
+        assertEquals("key (hidden)", Diary.clean("key " + "a1B2_".repeat(8)))
+        repeat(1200) { d.add("work ends: Finished, no trouble, $it new") }
+        assertTrue("${f.length()}", f.length() in 15_000..41_000); assertTrue(d.last(1).endsWith("1199 new")); assertTrue(d.last(10_000).lines().first().startsWith("26 Dec")); f.delete()
+    }
 }
