@@ -86,7 +86,7 @@ class Topics(private val store: Store, private val study: Study, private val add
             put("now", isNow(s.code, topic)); put("new", state.all - state.met)
             put("due", db.count("SELECT COUNT(*) FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND c.due <= $t AND c.last < $t AND ${Study.LEARN} AND q.subject = ? AND COALESCE(q.topic, '') = ?", s.code, topic))
             for (kind in listOf(Kind.NOTE, Kind.WORD)) putJsonArray(kind) {
-                store.questions("WHERE q.review = 1 AND q.kind = '$kind' AND q.subject = ? AND COALESCE(q.topic, '') = ? ORDER BY COALESCE(q.reviewed, q.created), q.id LIMIT 200", s.code, topic).forEach { q -> addJsonObject { put("id", q.id); put("text", q.text); putJsonArray("options") { q.options.forEach { add(it) } } } }
+                store.questions("WHERE q.review = 1 AND q.kind = '$kind' AND q.subject = ? AND COALESCE(q.topic, '') = ? ORDER BY COALESCE(q.reviewed, q.created), q.id LIMIT 200", s.code, topic).forEach { q -> addJsonObject { put("id", q.id); put("text", q.text); putJsonArray("options") { q.options.forEach { add(it) } }; put("tip", q.tip) } }
             }
             // Questions to be answered on paper have their own place on the page.
             putJsonArray(Kind.WRITTEN) {

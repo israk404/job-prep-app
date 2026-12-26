@@ -77,11 +77,12 @@ class Planner(private val store: Store, private val ai: Ai) {
 
     /** Dollars for reading [questions] from pages with [images] pictures, or from [letters] of text, and checking them. [make]: a better AI writes them. [write]: they are written questions, which need model answers. */
     fun cost(questions: Int, images: Int, letters: Int, make: Boolean = false, write: Boolean = false): Double {
-        fun price(r: Role) = ai.model(if (make && r == Role.READ && ai.model(Role.JUDGE) != null) Role.JUDGE else r)?.let(ai::price)
-        val solve = price(Role.FIRST); val pictures = images * 1120L + 900
-        if (write) return (price(Role.READ)?.cost(if (images == 0) letters / 2 + 800L else pictures, questions * 90L) ?: 0.0) +
-            ((price(Role.JUDGE) ?: solve)?.cost(questions * 200L, questions * 420L) ?: 0.0) + ((price(Role.SECOND) ?: solve)?.cost(questions * 450L, questions * 40L) ?: 0.0)
-        return (price(Role.READ)?.cost(if (images == 0) letters / 2 + 800L else pictures, questions * 130L) ?: 0.0) + (price(Role.LOOK)?.cost(pictures, questions * 20L)?.takeIf { images > 0 } ?: 0.0) +
+        fun price(r: Role) = ai.model(r)?.let(ai::price)
+        val maker = ai.makers().firstOrNull(); val best = maker?.let(ai::price); val other = listOfNotNull(ai.model(Role.SECOND), ai.model(Role.FIRST)).firstOrNull { it.base != maker?.base }?.let(ai::price) ?: best
+        val solve = price(Role.FIRST); val pictures = images * 1120L + 900; val source = if (images == 0) letters / 2 + 800L else pictures
+        if (write) return (price(Role.READ)?.cost(source, questions * 90L) ?: 0.0) + (best?.cost(questions * 200L + 700, questions * 650L) ?: 0.0) + (other?.cost(questions * 600L + 900, questions * 120L) ?: 0.0)
+        // What has to be made needs some thinking first.
+        return ((if (make) best else price(Role.READ))?.cost(source, questions * (if (make) 200L else 130L)) ?: 0.0) + (price(Role.LOOK)?.cost(pictures, questions * 20L)?.takeIf { images > 0 } ?: 0.0) +
             (solve?.cost(questions * 150L, questions * 60L) ?: 0.0) * 2 + (price(Role.SECOND)?.cost(questions * 90L, questions * 50L) ?: 0.0)
     }
 

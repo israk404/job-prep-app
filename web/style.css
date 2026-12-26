@@ -313,6 +313,8 @@ dialog.choose { display: none; margin-top: 6vh; width: min(94vw, 480px); max-hei
 .noteline .plain { font-size: 14px; font-weight: 400; color: var(--soft); min-height: 40px; padding: 8px 4px; }
 .w { cursor: pointer; border-radius: 4px; } .w:active { background: var(--press); }
 .hid { display: inline; min-height: 0; padding: 1px 8px; border: 0; border-radius: 6px; background: var(--pencil); color: var(--on-pencil); font-size: inherit; line-height: 1.5; font-weight: 600; box-decoration-break: clone; -webkit-box-decoration-break: clone; } .hid:active { background: var(--accent); }
+.added { border-left: 3px solid var(--accent); padding-left: 12px; margin: 10px 0 4px; } .added > p { margin: 0; } .added .noteline:last-child { border-bottom: 0; }
+.trick { background: var(--press); border-radius: 10px; padding: 10px 14px; margin: 0 0 14px; } .model .trick { margin: 12px 0 0; }
 .part { border-bottom: 1px solid var(--rule); padding: 8px 0 4px; } .part .writable { min-height: 34px; }
 .points { margin: 0 0 12px; padding-left: 22px; } .points li { margin-bottom: 6px; }
 .lineof { display: block; }

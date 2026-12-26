@@ -19,7 +19,7 @@ class Backup(private val store: Store) {
     private val db = store.db
 
     companion object {
-        private const val FORMAT = 5
+        private const val FORMAT = 6
         /** Columns of the first format, whose files do not name them. */
         private val FIRST = linkedMapOf(
             "exam" to "id,name,post,year,date,minutes,marks,named,created",
@@ -38,7 +38,7 @@ class Backup(private val store: Store) {
             "file" to "id,sha,name,kind,pages,created",
             "leaf" to "file_id,no,state",
             "page" to "id,batch_id,file_id,no,part,mode,text,whole,images,state,problem,heading,created,lines,next,omitted,limits",
-            "question" to "id,kind,text,options,answer,printed,status,note,explanation,source,old_explanation,subject,topic,picture,doubt,checked,similar_to,page_id,created,review,reviewed,place,more,changes,fresh,mine,made,form,marks",
+            "question" to "id,kind,text,options,answer,printed,status,note,explanation,source,old_explanation,subject,topic,picture,doubt,checked,similar_to,page_id,created,review,reviewed,place,more,changes,fresh,mine,made,form,marks,tip",
             "seen" to "question_id,exam_id,page_id,number",
             "vote" to "question_id,role,model,option,reason,subject,topic,changes"
         )
@@ -54,7 +54,7 @@ class Backup(private val store: Store) {
         )
         private val TABLES = LinkedHashMap(QUESTIONS).also { it.putAll(PROGRESS) }
         private val REAL = setOf("cost", "stability", "difficulty", "negative")
-        private val WORDS = setOf("name", "post", "date", "sha", "kind", "mode", "text", "state", "problem", "heading", "book", "options", "printed", "status", "note", "explanation", "source", "old_explanation", "subject", "topic", "doubt", "role", "model", "reason", "provider", "purpose", "value", "lines", "place", "more", "before", "title", "next", "makes", "way", "exam", "wish", "omitted", "form")
+        private val WORDS = setOf("name", "post", "date", "sha", "kind", "mode", "text", "state", "problem", "heading", "book", "options", "printed", "status", "note", "explanation", "source", "old_explanation", "subject", "topic", "doubt", "role", "model", "reason", "provider", "purpose", "value", "lines", "place", "more", "before", "title", "next", "makes", "way", "exam", "wish", "omitted", "form", "tip")
         /** These say something about this phone, not about the person. */
         private val HERE = setOf("lastBackup", "lastOutside", "lastDrive", "cloud.own", "pop.open", "glance", "notice", "work.on", "work.at")
         /** The phone may know newer AI models than an old backup. */

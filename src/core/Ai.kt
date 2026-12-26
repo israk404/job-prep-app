@@ -24,10 +24,11 @@ interface KeyBox {
 /** One model as its company lists it today. */
 class Listed(val price: Price?)
 
-/** [hosts] and [patient] are only changed in tests, which talk to a pretend AI. */
-class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> Instant, private val hosts: Map<String, String> = emptyMap(), private val patient: Boolean = true) {
+/** [hosts], [patient] and [minute] are only changed in tests, which talk to a pretend AI. */
+class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> Instant, private val hosts: Map<String, String> = emptyMap(), private val patient: Boolean = true, private val minute: Long = 60_000L) {
     @Volatile var stop = false
-    private val lastCall = HashMap<String, Long>()
+    /** When each company was asked during the last minute. */
+    private val calls = HashMap<String, MutableList<Long>>()
 
     companion object { const val DEFAULT_LIMIT = 3.0 }
 
@@ -60,6 +61,9 @@ class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> In
         val busy = when (role) { Role.READ, Role.FIRST -> emptyList(); Role.LOOK -> listOf(Role.READ); Role.SECOND -> listOf(Role.FIRST); Role.JUDGE -> listOf(Role.FIRST, Role.SECOND) }.mapNotNull { if (from === data) model(it) else usual(it, from) }.map { it.base }
         return all.firstOrNull { it.base !in busy }
     }
+
+    /** Who writes notes, new questions and answers: the best one first, then those that step in when it has no free requests left. */
+    fun makers(): List<Model> = listOfNotNull(model(Role.JUDGE) ?: model(Role.SECOND), model(Role.FIRST), model(Role.SECOND), model(Role.READ)).distinct()
 
     /** Which AI would do a job if [other] were the list in use. */
     fun planned(role: Role, other: AiData): Model? = usual(role, other)
@@ -128,12 +132,18 @@ class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> In
         }
     }
 
+    /** A free key allows only so many requests in a minute. A few may follow each other at once, so small work is quick; the next one waits until a minute has passed since the first. */
     private fun keepPace(provider: String, single: Boolean) {
-        val gap = (company(provider).wait * 1000).toLong()
-        val since = System.currentTimeMillis() - (synchronized(lastCall) { lastCall[provider] } ?: 0L)
-        if (since < gap) rest(gap - since, single)
+        val gap = company(provider).wait
+        if (gap > 0) while (true) {
+            val pause = synchronized(calls) { calls.getOrPut(provider) { mutableListOf() }.let { c -> val now = System.currentTimeMillis(); c.removeAll { now - it > minute || it > now }; if (c.size < maxOf(1, (60 / gap).toInt())) 0L else minute - (now - c.first()) + 1 } }
+            if (pause <= 0) break
+            // Where the person waits for one answer, a request more does less harm than a minute of waiting.
+            rest(if (single) minOf(pause, (gap * 1000).toLong()) else pause, single)
+            if (single || !patient) break
+        }
         if (stop && !single) throw AiTrouble(Trouble.STOPPED, "Paused.")
-        synchronized(lastCall) { lastCall[provider] = System.currentTimeMillis() }
+        if (gap > 0) synchronized(calls) { calls.getOrPut(provider) { mutableListOf() } += System.currentTimeMillis() }
     }
 
     private fun rest(ms: Long, single: Boolean) {

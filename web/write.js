@@ -49,7 +49,7 @@ function ticks(q, changed, had) {
   const tell = () => changed(Math.round(100 * boxes.filter(b => b.checked).length / boxes.length));
   return h('div.ticks', list.map(t => { const b = h('input', { type: 'checkbox', onchange: tell }); boxes.push(b); return h('label.tick', b, h('span', t)); }));
 }
-const model = q => q.explanation ? h('div.model', h('h3', q.form === 'sum' ? 'The solution' : q.form === 'translate' ? 'A good translation' : 'A model answer'), h('p', q.explanation)) : h('p.soft', 'There is no model answer yet.');
+const model = q => q.explanation ? h('div.model', h('h3', q.form === 'sum' ? 'The solution' : q.form === 'translate' ? 'A good translation' : 'A model answer'), h('p', q.explanation), q.tip && h('p.small.trick', h('b', 'How to remember it: '), q.tip)) : h('p.soft', 'There is no model answer yet.');
 const asked = q => [h('p.ask.paperask' + (q.text.length > 220 ? '.passage' : ''), q.text), q.picture && q.page > 0 && cutting(q)];
 
 let watch = 0;
@@ -83,7 +83,7 @@ export async function write(go, id) {
   const reveal = () => {
     stop(); spent = Date.now() - began; dial.remove(); used.textContent = clock(Math.round(spent / 1000));
     body.replaceChildren(...[h('h2', list ? 'Tick what you had' : 'How much of it did you have?'), ticks(q, p => { percent = p; }), list && btn('I had none', act(async () => { percent = 0; await save(); }), 'plain quiet none'), model(q),
-      h('div.help', markButton(q), askButton(q), q.page > 0 && q.images > 0 && btn('See the page', () => pageView(q)), !q.explanation && btn('Let the AI write an answer', act(async () => { await api('writtenAnswers', { id: q.id }); say('The AI writes it now. The question waits in Review again.'); leave(); })), btn('Edit', act(async () => { if (await editor(q.id)) go(); })))].filter(Boolean));
+      h('div.help', markButton(q), askButton(q), q.page > 0 && q.images > 0 && btn('See the page', () => pageView(q)), !q.explanation && btn('Let the AI write an answer', act(async () => { await api('writtenAnswers', { id: q.id }); say('The AI writes it now. The question waits in Review again.'); leave(); })), btn('Edit', act(async () => { if (!await editor(q.id)) return; const [n] = await api('cards', { ids: [q.id] }); if (n?.review === 1) go(); else leave(); })))].filter(Boolean));
     foot.replaceChildren(btn('Save', act(save), 'main')); body.scrollIntoView({ block: 'start', behavior: 'smooth' });
   };
   foot.append(btn('I have written it', reveal, 'main'));

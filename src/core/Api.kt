@@ -23,6 +23,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
     init {
         // Once after coming from an older version: clear cases among the questions without a subject are filed by their words.
         if (store.setting("sorted") == null) { job.sortByWords(); store.set("sorted", "1") }
+        if (store.setting("cleaned") == null) { store.clean(); store.set("cleaned", "1") }
     }
 
     fun call(name: String, a: JsonObject): JsonElement = when (name) {
@@ -75,7 +76,8 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         // written questions
         "written" -> written()
         "writtenNext" -> JsonPrimitive(study.written(a["form"].text(), 1, a["not"].text()?.toLongOrNull()).firstOrNull())
-        "writtenAnswers" -> { bare(a["id"].text()?.toLongOrNull()).forEach { db.run("UPDATE question SET review = 0, note = NULL WHERE id = ?", it) }; start(); status() }
+        "writtenAnswers" -> { improve(bare(a["id"].text()?.toLongOrNull())); status() }
+        "improve" -> { improve(a.ids()); status() }
         "paper" -> test(tests.paper(a))
         // current affairs
         "news" -> news.state()
@@ -162,7 +164,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         // Pages that were not read yet need their pictures, and a backup has none. On another phone they are chosen again.
         db.run("DELETE FROM todo"); db.run("DELETE FROM page WHERE state = 'new'")
         store.pages("state IN ('wait', 'queue') AND mode <> 'typed'").filter { files.size(picture(it.id, 0)) == 0L }.forEach { db.run("DELETE FROM page WHERE id = ?", it.id) }
-        prep.count(); planner.forget(); ai.reload(); job.sortByWords()
+        prep.count(); planner.forget(); ai.reload(); job.sortByWords(); store.clean()
         return JsonPrimitive(n)
     }
 
@@ -355,8 +357,11 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
 
     private fun like(s: String) = "%" + s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
+    /** The mark on what an AI added to a note is not for the eyes. */
+    private fun shownLines(q: Question) = if (q.kind == Kind.NOTE) q.options.map(Notes::own) else q.options
+
     private fun brief(q: Question, exam: Long? = null) = buildJsonObject {
-        put("id", q.id); put("kind", q.kind); put("text", q.text); putJsonArray("options") { q.options.forEach { add(it) } }; put("answer", q.answer); put("status", q.status.name); put("checked", q.checked); put("review", q.review); put("made", q.made)
+        put("id", q.id); put("kind", q.kind); put("text", q.text); putJsonArray("options") { shownLines(q).forEach { add(it) } }; put("answer", q.answer); put("status", q.status.name); put("checked", q.checked); put("review", q.review); put("made", q.made)
         if (q.kind == Kind.WRITTEN) { put("form", Written.form(q)); put("marks", Written.marks(q)); put("printedMarks", q.marks); put("minutes", Written.minutes(q)); put("percent", study.lastTime(q.id)); put("answered", q.explanation != null) }
         if (exam != null) put("number", db.one("SELECT number FROM seen WHERE question_id = ? AND exam_id = ? LIMIT 1", q.id, exam) { it.intOrNull(0) })
     }
@@ -365,7 +370,8 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         buildJsonObject {
             brief(q).forEach { (k, v) -> put(k, v) }
             put("printed", when (val p = q.printed) { is PrintedKey.Option -> JsonPrimitive(p.index); PrintedKey.NoCorrectOption -> JsonPrimitive("none"); PrintedKey.Missing -> JsonNull })
-            put("note", q.note); put("explanation", q.explanation); put("source", q.source); put("old", q.old)
+            put("note", q.note); put("explanation", q.explanation); put("source", q.source); put("old", q.old); put("tip", q.tip)
+            if (q.kind == Kind.NOTE) putJsonArray("added") { q.options.forEachIndexed { i, l -> if (Notes.added(l)) add(i) } }
             put("subject", q.subject); put("subjectName", Subjects.find(q.subject)?.name); put("topic", q.topic); put("picture", q.picture); put("more", q.more); put("changes", q.changes); put("confirmed", q.fresh)
             putJsonArray("unclear") { desk.unclear(q).forEach { add(it) } }
             if (q.review == Store.WAITING) put("why", desk.hold(q))
@@ -426,6 +432,13 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
     // ---- written questions ----
 
     /** Approved written questions without an answer, or only the one with this number. */
+    /** The AI writes a better version of notes, words and written answers. They wait in Review again. */
+    private fun improve(ids: List<Long>) {
+        if (ai.makers().isEmpty()) throw AiTrouble(Trouble.NO_KEY, "Add an AI key in Settings first.")
+        db.together { ids.forEach { db.run("UPDATE question SET review = 0, checked = 0, reread = ${Job.BETTER}, note = NULL WHERE id = ? AND kind <> 'mcq'", it) } }
+        start()
+    }
+
     private fun bare(id: Long? = null) = db.query("SELECT q.id FROM question q WHERE ${Written.WHERE} AND q.explanation IS NULL AND q.options = '[]'" + if (id != null) " AND q.id = $id" else "") { it.long(0) }
 
     private fun written() = buildJsonObject {
@@ -477,7 +490,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
 
     private fun shown(s: Shown) = s.question.let { q ->
         buildJsonObject {
-            put("id", q.id); put("kind", q.kind); put("made", q.made); put("text", q.text); putJsonArray("options") { s.order.forEach { add(q.options[it]) } }; putJsonArray("order") { s.order.forEach { add(it) } }
+            put("id", q.id); put("kind", q.kind); put("made", q.made); put("text", q.text); putJsonArray("options") { shownLines(q).let { l -> s.order.forEach { add(l[it]) } } }; put("tip", q.tip); putJsonArray("order") { s.order.forEach { add(it) } }
             put("right", if (q.kind == Kind.MCQ) s.order.indexOf(q.answer) else -1); if (q.kind != Kind.MCQ && !ofQuestions(q)) put("own", ownText(q)); put("explanation", q.explanation); put("source", q.source); put("more", q.more); put("subject", Subjects.find(q.subject)?.name); put("topic", q.topic); put("changes", q.changes == true); put("confirmed", q.fresh); put("sum", Similar.fits(q)); put("link", News.link(q.note))
             if (q.kind == Kind.WRITTEN) { put("form", Written.form(q)); put("marks", Written.marks(q)); put("minutes", Written.minutes(q)) }
             put("picture", q.picture); put("exams", examsOf(q.id)); put("fresh", db.count("SELECT COUNT(*) FROM card WHERE question_id = ?", q.id) == 0)

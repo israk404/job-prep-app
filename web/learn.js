@@ -51,7 +51,7 @@ function card(q, r) {
     shown = true;
     body.querySelectorAll('.blank').forEach(b => { b.classList.add('open'); b.disabled = true; });
     body.classList.add('open');
-    after.replaceChildren(...[q.changes && h('p.small.soft', `This can change with time.${q.confirmed ? ` You confirmed it on ${day(q.confirmed)}.` : ''}`),
+    after.replaceChildren(...[q.tip && h('p.trick', h('b', 'How to remember it: '), q.tip), q.changes && h('p.small.soft', `This can change with time.${q.confirmed ? ` You confirmed it on ${day(q.confirmed)}.` : ''}`),
       q.own && q.kind !== 'word' && h('details.source', h('summary', 'Your text'), h('p', q.own)), ...cardHelp(q, async () => { const n = await api('again', { id: q.id }).catch(() => null); if (!n?.approved) { r.gone(); say('This left your learning for now'); return r.next(); } Object.assign(q, n); r.renewed(); shown = false; draw(); reveal(); })].filter(Boolean));
     foot.replaceChildren(btn('Not yet', rate(false)), btn('I knew it', rate(true), 'main'));
   };

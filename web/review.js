@@ -8,7 +8,7 @@ import { practise } from './practice.js';
 
 const GROUP = { look: 'Look closely', ready: 'Ready to approve' }, OTHER = { old: 'Answers that may be out of date', rejected: 'Rejected' }, MANY = { mcq: 'MCQ', written: 'Written questions', note: 'Notes', word: 'Words' };
 /** Why something needs a look of its own. */
-const WHY_LOOK = { open: 'No AI has checked this yet.', differ: 'The AIs do not agree.', missing: 'A part of it was not found.', none: 'No option seems to be right.', unread: 'Not compared with its picture yet.', word: 'It has a word the phone does not know.', time: 'The answer can change with time.', drawing: 'It needs its drawing.', written: 'Compare it with its picture.', news: 'This comes from the web. Open its source if you are not sure.', problem: 'The second AI found something.' };
+const WHY_LOOK = { open: 'No AI has checked this yet.', differ: 'The AIs do not agree.', missing: 'A part of it was not found.', none: 'No option seems to be right.', unread: 'Not compared with its picture yet.', word: 'It has a word the phone does not know.', time: 'The answer can change with time.', drawing: 'It needs its drawing.', written: 'Compare it with its picture.', news: 'This comes from the web. Open its source if you are not sure.', problem: 'Something may be wrong here.' };
 let filter = null, exam = null, kind = null, listing = false, at = null, subjects = null, hide = false;
 const chosen = new Set();
 
@@ -136,6 +136,11 @@ const decision = (q, nav, body, check = () => {}) => q.review === 2 ? [btn('Brin
   btn(q.review === 1 ? 'Remove' : 'Reject', act(async () => nav.done(q.id, await api('reject', { ids: [q.id] }), q.review === 1 ? 'Removed from the bank' : 'Rejected')), 'danger'),
   btn(nav.stale ? 'Still right' : q.review === 1 ? 'Save' : 'Approve', act(async () => { document.activeElement?.blur?.(); check(); hush(); nav.done(q.id, await api('approve', body()), nav.stale ? 'Confirmed for now' : q.review === 1 ? 'Saved' : 'Approved'); }), 'main', { 'data-do': 'approve' })];
 
+/** Two AIs have read the question differently, and the phone cannot tell who is right. take() uses the other reading, draw() shows what is left. */
+const otherReading = (q, take, draw) => q.other && h('div.note.warn', h('b', 'Another reading of this question differs'), h('p.small.soft', 'Compare the underlined words with the picture.'), h('p', { style: 'font-weight:600' }, differences(q.other.text, q.text)),
+  q.other.options.map((o, i) => h('p', { style: 'margin:0 0 2px' }, LETTERS[i] + ') ', differences(o, q.options.join(' ')))),
+  h('div.actions', btn('Use this one', e => { take(); q.doubt = null; q.other = null; draw(); e.currentTarget.closest('.note').remove(); say('Taken over. Approve when it matches the picture.'); }), btn('Keep mine', e => { q.other = null; draw(); e.currentTarget.closest('.note').remove(); }, 'plain')));
+
 export const sheetOf = (q, nav) => q.kind === 'mcq' ? paper(q, nav) : cardPaper(q, nav);
 
 function paper(q, nav) {
@@ -167,9 +172,7 @@ function paper(q, nav) {
   const asked = Math.max(0, ...q.seen.map(s => +(/\b(19|20)\d\d\b/.exec(s.title ?? '')?.[0] ?? 0))), stale = nav.stale;
   const time = q.changes && (stale ? `This answer can change with time. ${q.confirmed ? `You last confirmed it on ${day(q.confirmed)}.` : ''} Is it still right?` : q.review === 0 && asked && asked < new Date().getFullYear() ? `This answer can change with time, and the paper is from ${asked}. Is it still right today?` : null);
 
-  const other = q.other && h('div.note.warn', h('b', 'Another reading of this question differs'), h('p.small.soft', 'Compare the underlined words with the picture.'), h('p', { style: 'font-weight:600' }, differences(q.other.text, q.text)),
-    q.other.options.map((o, i) => h('p', { style: 'margin:0 0 2px' }, LETTERS[i] + ') ', differences(o, q.options.join(' ')))),
-    h('div.actions', btn('Use this one', e => { edit.text = q.other.text; edit.options = [...q.other.options]; q.doubt = null; q.other = null; words.replaceWith(words = question()); draw(); e.currentTarget.closest('.note').remove(); say('Taken over. Approve when it matches the picture.'); }), btn('Keep mine', e => { q.other = null; words.replaceWith(words = question()); draw(); e.currentTarget.closest('.note').remove(); }, 'plain')));
+  const other = otherReading(q, () => { edit.text = q.other.text; edit.options = [...q.other.options]; }, () => { words.replaceWith(words = question()); draw(); });
 
   const question = () => writable(() => edit.text, v => { edit.text = v; }, v => !v ? h('span.soft', 'Tap to write the question') : q.other ? differences(v, q.other.text) : doubtful(v, q.doubt, q.unclear), 'the question', 'div.ask');
   let words = question();
@@ -212,7 +215,8 @@ const joined = list => {
 /** After the text of a line was changed, the same words are hidden again where they still stand. */
 const hideAgain = (text, before) => pieces(before).filter(([, hid]) => hid).reduce((t, [w]) => { const at = t.indexOf(w); return at < 0 || t.lastIndexOf('[[', at) > t.lastIndexOf(']]', at) ? t : `${t.slice(0, at)}[[${w}]]${t.slice(at + w.length)}`; }, text);
 
-function noteLines(edit) {
+/** What the AI added from its own knowledge stands apart, because it is not in the source. [from], [n]: where these lines are. */
+function noteLines(edit, from, n) {
   const box = h('div.notelines');
   const line = i => {
     const row = h('div.noteline');
@@ -229,38 +233,52 @@ function noteLines(edit) {
     const write = () => {
       const was = edit.lines[i], t = grow(h('textarea', { rows: 1, 'aria-label': 'This line' })); t.value = pieces(was).map(([x]) => x).join('');
       t.addEventListener('input', () => { edit.lines[i] = hideAgain(t.value, was); });
-      t.addEventListener('blur', () => { if (!t.value.trim()) { edit.lines.splice(i, 1); draw(); } else { edit.lines[i] = hideAgain(t.value.trim(), was); rest(); } });
+      t.addEventListener('blur', () => { if (!t.value.trim()) { edit.lines.splice(i, 1); if (i < from) from--; else if (i < from + n) n--; draw(); } else { edit.lines[i] = hideAgain(t.value.trim(), was); rest(); } });
       row.replaceChildren(t); t.focus();
     };
     edit.lines[i] ? rest() : setTimeout(write);
     if (!edit.lines[i]) row.replaceChildren(h('p.soft', '…'));
     return row;
   };
-  const draw = () => box.replaceChildren(...edit.lines.map((_, i) => line(i)), btn('Add a line', () => { edit.lines.push(''); draw(); }, 'plain'));
+  const draw = () => {
+    const rows = edit.lines.map((_, i) => line(i));
+    box.replaceChildren(...[rows.slice(0, from), n > 0 && h('div.added', h('p.small.soft', 'Added by the AI from its own knowledge:'), rows.slice(from, from + n)), rows.slice(from + n), btn('Add a line', () => { edit.lines.push(''); draw(); }, 'plain')].flat().filter(Boolean));
+  };
   draw();
   return box;
 }
 
 function cardPaper(q, nav) {
-  const edit = { text: q.text, lines: [...q.options], explanation: q.explanation ?? '', subject: q.subject ?? '', topic: q.topic ?? '', changes: q.changes, form: q.form, marks: q.printedMarks ?? '' }, seen = q.seen.find(s => s.page === q.page) ?? q.seen[0], paper = q.kind === 'written';
-  const head = writing(() => edit.text, v => { edit.text = v; }, v => !v ? h('span.soft', 'Tap to write') : paper ? doubtful(v, q.doubt, q.unclear) : v, { note: 'the heading', word: 'the word' }[q.kind] ?? 'the question', 'div.ask');
+  const edit = { text: q.text, lines: [...q.options], explanation: q.explanation ?? '', tip: q.tip ?? '', subject: q.subject ?? '', topic: q.topic ?? '', changes: q.changes, form: q.form, marks: q.printedMarks ?? '' }, seen = q.seen.find(s => s.page === q.page) ?? q.seen[0], paper = q.kind === 'written';
+  const heading = () => writing(() => edit.text, v => { edit.text = v; }, v => !v ? h('span.soft', 'Tap to write') : paper ? q.other ? differences(v, q.other.text) : doubtful(v, q.doubt, q.unclear) : v, { note: 'the heading', word: 'the word' }[q.kind] ?? 'the question', 'div.ask');
+  let head = heading();
+  const other = paper && otherReading(q, () => { edit.text = q.other.text; }, () => head.replaceWith(head = heading()));
   const small = (label, i) => h('div.part', h('span.small.soft', label), writing(() => edit.lines[i] ?? '', v => { edit.lines[i] = v; }, v => v || h('span.soft', '–'), label.toLowerCase()));
   const points = h('div.notelines'), drawPoints = () => points.replaceChildren(...edit.lines.map((_, i) => h('div.noteline', writing(() => edit.lines[i], v => { edit.lines[i] = v; }, v => v || h('span.soft', '(empty, will be left out)'), 'this point'))), btn('Add a point', () => { edit.lines.push(''); drawPoints(); points.querySelectorAll('.writable')[edit.lines.length - 1].start(); }, 'plain'));
   if (paper) drawPoints();
   // The kind and the marks decide how long the answer should be and how much time it gets.
   const marks = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 200, value: String(edit.marks), placeholder: `usually ${q.marks}`, oninput: () => { edit.marks = marks.value; } }), sort = paper && h('div.two', { style: 'margin-bottom:14px' }, field('Kind', h('select', { onchange: e => { edit.form = e.target.value; } }, Object.entries(FORM).map(([k, t]) => h('option', { value: k, selected: k === q.form }, t)))), field('Marks', marks));
-  const middle = q.kind === 'note' ? [h('p.small.soft', { style: 'margin:0 0 4px' }, 'Tap a word to hide it for learning, or to show it again.'), noteLines(edit)]
+  const trick = writing(() => edit.tip, v => { edit.tip = v; }, v => v || h('span.soft', 'Tap to write your own trick.'), 'how to remember it');
+  const answer = h('div'), drawAnswer = () => answer.replaceChildren(writing(() => edit.explanation, v => { edit.explanation = v; }, v => v || h('span.soft', 'None yet. Tap to write one.'), 'the model answer'));
+  drawAnswer();
+  const middle = [...(q.kind === 'note' ? [h('p.small.soft', { style: 'margin:0 0 4px' }, 'Tap a word to hide it for learning, or to show it again.'), noteLines(edit, q.added?.[0] ?? 0, q.added?.length ?? 0)]
     : q.kind === 'word' ? PARTS.map(small)
-    : [h('h4', 'Points of a full answer'), points, h('h4', 'Model answer'), writing(() => edit.explanation, v => { edit.explanation = v; }, v => v || h('span.soft', 'None yet. Tap to write one.'), 'the model answer')];
-  const body = () => ({ id: q.id, text: edit.text, options: edit.lines, explanation: edit.explanation, subject: edit.subject, topic: edit.topic, changes: edit.changes, ...(paper ? { form: edit.form, marks: +edit.marks || null } : {}) });
-  const why = paper && q.why === 'open' ? 'There is no model answer yet.' : paper && q.why === 'written' && !q.explanation ? 'The AI wrote no answer for this one. Write it yourself, or approve it as it is.' : WHY_LOOK[q.why];
+    : [h('h4', 'Points of a full answer'), points, h('h4', 'Model answer'), answer,
+      q.old && q.old !== q.explanation && h('details', h('summary', 'What the source printed'), h('p', { style: 'white-space:pre-line' }, q.old), btn('Use the printed one', e => { edit.explanation = q.old; drawAnswer(); e.currentTarget.closest('details').open = false; }))]), h('h4', 'How to remember it'), trick];
+  // The AI writes it new. Until then the present one stays, and what was approved waits in Review again.
+  const better = btn(paper && !q.explanation ? 'Let the AI write it' : 'Let the AI write it better', act(async () => {
+    if (q.note === 'You wrote this.' && await ask('Let the AI write it new?', 'What you wrote yourself is replaced.', [['Yes, write it new', 'yes', 'main'], ['Cancel', '']]) !== 'yes') return;
+    await api('improve', { ids: [q.id] }); say('The AI writes it now. It waits in Review.'); nav.redo();
+  }));
+  const body = () => ({ id: q.id, text: edit.text, options: edit.lines, explanation: edit.explanation, tip: edit.tip, subject: edit.subject, topic: edit.topic, changes: edit.changes, ...(paper ? { form: edit.form, marks: +edit.marks || null } : {}) });
+  const why = paper && q.why === 'open' && !q.explanation ? 'There is no model answer yet.' : paper && q.why === 'written' && !q.explanation ? 'The AI wrote no answer for this one. Write it yourself, or approve it as it is.' : WHY_LOOK[q.why];
   const short = q.own && q.own.length < 400, picture = q.page && q.images ? cutting(q) : null;
   return h('article.paper',
     h('div.row.small.soft', h('span', h('b', KIND[q.kind]), ', ' + origin(q, seen).replace(/^./, c => c.toLowerCase()), seen?.number != null && `, question ${seen.number}`), pager(nav)),
-    q.why === 'problem' ? h('div.note.warn', h('b', WHY_LOOK.problem), h('p', q.note)) : q.why ? h('p.small.state.NEEDS_REVIEW', { style: 'margin:0 0 6px' }, why) : null,
-    paper && picture, head, paper && q.unclear.length > 0 && picture && h('p.small.soft', 'Compare the underlined words with the picture.'), middle,
+    q.why === 'differ' && other ? null : q.why === 'problem' ? h('div.note.warn', !q.note?.startsWith('No second AI') && h('b', WHY_LOOK.problem), h('p', q.note)) : q.why ? h('p.small.state.NEEDS_REVIEW', { style: 'margin:0 0 6px' }, why) : null,
+    paper && picture, other, head, paper && q.unclear.length > 0 && picture && h('p.small.soft', 'Compare the underlined words with the picture.'), middle,
     q.own && h('details.source', { open: !!short }, h('summary', q.facts ? 'The questions it was made from' : 'Your text'), h('p', q.own)), !paper && picture && h('details.source', h('summary', 'The page it comes from'), picture),
-    h('div.help', askButton(q)), h('hr'), sort, folders(q, edit), h('div.decide.wrap', decision(q, nav, body)));
+    h('div.help', askButton(q), q.review !== 2 && better), h('hr'), sort, folders(q, edit), h('div.decide.wrap', decision(q, nav, body)));
 }
 
 /** What the source and each AI say, side by side. */

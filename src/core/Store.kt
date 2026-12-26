@@ -24,7 +24,7 @@ data class Question(
     val id: Long, val kind: String, val text: String, val options: List<String>, val answer: Int?, val printed: PrintedKey, val status: Status,
     val note: String?, val explanation: String?, val source: String?, val old: String?, val subject: String?, val topic: String?,
     val picture: Boolean, val doubt: String?, val checked: Boolean, val similarTo: Long?, val pageId: Long?,
-    val review: Int, val place: String?, val more: String?, val changes: Boolean?, val fresh: Long?, val mine: Boolean, val made: Boolean, val form: String? = null, val marks: Int? = null
+    val review: Int, val place: String?, val more: String?, val changes: Boolean?, val fresh: Long?, val mine: Boolean, val made: Boolean, val form: String? = null, val marks: Int? = null, val tip: String? = null
 )
 
 data class Exam(val id: Long, val heading: ExamHeading, val named: Boolean)
@@ -73,13 +73,14 @@ class Store(val db: Db, val now: () -> Instant) {
         const val WAITING = 0
         const val APPROVED = 1
         const val REJECTED = 2
+        const val DIFFER = "Two readings of this question differ. Check the wording."
         private const val PAGE = "SELECT id, batch_id, file_id, no, part, mode, text, whole, images, state, next, limits FROM page"
-        private const val QUESTION = "SELECT q.id, q.kind, q.text, q.options, q.answer, q.printed, q.status, q.note, q.explanation, q.source, q.old_explanation, q.subject, q.topic, q.picture, q.doubt, q.checked, q.similar_to, q.page_id, q.review, q.place, q.more, q.changes, q.fresh, q.mine, q.made, q.form, q.marks FROM question q"
+        private const val QUESTION = "SELECT q.id, q.kind, q.text, q.options, q.answer, q.printed, q.status, q.note, q.explanation, q.source, q.old_explanation, q.subject, q.topic, q.picture, q.doubt, q.checked, q.similar_to, q.page_id, q.review, q.place, q.more, q.changes, q.fresh, q.mine, q.made, q.form, q.marks, q.tip FROM question q"
         private fun page(r: Row) = Page(r.long(0), r.long(1), r.long(2), r.int(3), r.int(4), r.text(5)!!, r.text(6)!!, r.int(7) == 1, r.int(8), r.text(9)!!, r.text(10), r.int(11) == 1)
         private fun question(r: Row) = Question(
             r.long(0), r.text(1)!!, r.text(2)!!, unpack(r.text(3)), r.intOrNull(4), unpackKey(r.text(5)), Status.valueOf(r.text(6)!!), r.text(7), r.text(8), r.text(9), r.text(10),
             r.text(11), r.text(12), r.int(13) == 1, r.text(14), r.int(15) == 1, if (r.isNull(16)) null else r.long(16), if (r.isNull(17)) null else r.long(17), r.int(18), r.text(19), r.text(20),
-            r.intOrNull(21)?.let { it == 1 }, if (r.isNull(22)) null else r.long(22), r.int(23) == 1, r.int(24) == 1, r.text(25), r.intOrNull(26)
+            r.intOrNull(21)?.let { it == 1 }, if (r.isNull(22)) null else r.long(22), r.int(23) == 1, r.int(24) == 1, r.text(25), r.intOrNull(26), r.text(27)
         )
     }
 
@@ -137,7 +138,8 @@ class Store(val db: Db, val now: () -> Instant) {
             // The other source may print the same options in another order.
             val key = if (betterText) q.key else sameOption(q.key, options, old.options)
             val newKey = !q.made && key != PrintedKey.Missing && (old.printed == PrintedKey.Missing || betterText)
-            val newWhy = !q.made && old.source != "printed" && old.source != "user" && q.explanation != null
+            // The answer an AI wrote to a written question was built on what a source prints, so another source does not replace it.
+            val newWhy = !q.made && old.source != "printed" && old.source != "user" && q.explanation != null && (!q.written || old.explanation == null)
             // Read once more, a page may be cut better than before, so the question is shown where it was found now.
             val reread = old.pageId != null && old.pageId != page.id && db.count("SELECT COUNT(*) FROM page p JOIN file f ON f.id = p.file_id JOIN file n ON n.sha = f.sha WHERE p.id = ${old.pageId} AND n.id = ${page.file}") > 0
             if (betterText || reread) db.run("UPDATE question SET page_id = ?, place = NULL WHERE id = ?", page.id, old.id)
@@ -148,18 +150,18 @@ class Store(val db: Db, val now: () -> Instant) {
                 finder.put(Stored(old.id, q.question, options, q.written))
             }
             if (newKey) db.run("UPDATE question SET printed = ?, answer = ?, checked = 0 WHERE id = ?", key.packed(), (key as? PrintedKey.Option)?.index, old.id)
-            if (newWhy) db.run("UPDATE question SET explanation = ?, source = 'printed', checked = 0 WHERE id = ?", q.explanation, old.id)
+            if (newWhy) db.run("UPDATE question SET explanation = ?, source = 'printed', checked = ${if (q.written) "1, note = NULL" else "0"} WHERE id = ?", q.explanation, old.id)
             if ((betterText || newKey || newWhy) && old.review == APPROVED) db.run("UPDATE question SET review = 0 WHERE id = ?", old.id)
             see(old.id, page.id, q.number, exam)
             return@together Added.Known(old.id, betterText || newKey || newWhy)
         }
         val status = if (!complete) Status.INCOMPLETE else Status.NEEDS_REVIEW
-        val note = if (!complete) "A part of this question was not found." else if (unsure != null) "Two readings of this question differ. Check the wording." else null
-        // A copied written question has nothing to check yet. One that an AI made is looked at by another AI.
-        val done = !complete || (q.written && !q.made)
+        val note = if (!complete) "A part of this question was not found." else if (unsure != null) DIFFER else null
+        // A written question without an answer has nothing to check yet. One that an AI answered is looked at by another AI.
+        val done = !complete || (q.written && (!q.made || q.explanation == null))
         val id = keep(if (q.written) Kind.WRITTEN else Kind.MCQ, q.question, options, page, (q.key as? PrintedKey.Option)?.index?.takeIf { it < options.size && !q.written }, q.key.packed(), status, note, q.explanation, if (q.made) "ai" else "printed", q.needsPicture, unsure ?: doubt, done, if (match == QuestionMatch.RELATED) twin.first.id else null, q.made)
         finder.put(Stored(id, q.question, options, q.written))
-        if (q.written) db.run("UPDATE question SET form = ?, marks = ? WHERE id = ?", q.form ?: Written.SHORT, q.marks, id)
+        if (q.written) db.run("UPDATE question SET form = ?, marks = ?, tip = ? WHERE id = ?", q.form ?: Written.SHORT, q.marks, q.tip, id)
         see(id, page.id, q.number, exam)
         Added.New(id)
     }
@@ -191,6 +193,7 @@ class Store(val db: Db, val now: () -> Instant) {
         val mine = BanglaText.grams(n.lines.joinToString(" "), 3)
         cards(Kind.NOTE, n.title).firstOrNull { Repeats.similarity(BanglaText.grams(it.options.joinToString(" "), 3), mine) >= 0.8 }?.let { see(it.id, page.id, null, null); return@together Added.Known(it.id, false) }
         val id = keep(Kind.NOTE, n.title, n.lines, page, note = n.doubt)
+        if (n.tip != null) db.run("UPDATE question SET tip = ? WHERE id = ?", n.tip, id)
         see(id, page.id, null, null)
         Added.New(id)
     }
@@ -201,11 +204,12 @@ class Store(val db: Db, val now: () -> Instant) {
         cards(Kind.WORD, w.word).firstOrNull()?.let { old ->
             val filled = List(4) { i -> old.options.getOrNull(i).orEmpty().ifEmpty { lines[i] } }
             // A word the person has approved is not changed behind their back.
-            val more = old.review == WAITING && filled != old.options
-            if (more) db.run("UPDATE question SET options = ?, checked = 0 WHERE id = ?", filled.packed(), old.id)
+            val more = old.review == WAITING && (filled != old.options || old.tip == null && w.tip != null)
+            if (more) db.run("UPDATE question SET options = ?, tip = COALESCE(tip, ?), checked = 0 WHERE id = ?", filled.packed(), w.tip, old.id)
             see(old.id, page.id, null, null); return@together Added.Known(old.id, more)
         }
         val id = keep(Kind.WORD, w.word, lines, page)
+        if (w.tip != null) db.run("UPDATE question SET tip = ? WHERE id = ?", w.tip, id)
         see(id, page.id, null, null)
         Added.New(id)
     }
@@ -245,6 +249,29 @@ class Store(val db: Db, val now: () -> Instant) {
     private fun see(question: Long, page: Long, number: Int?, exam: Long?) {
         db.run("INSERT OR IGNORE INTO seen(question_id, exam_id, page_id, number) VALUES(?, ?, ?, ?)", question, exam, page, number)
         if (exam != null) db.run("UPDATE seen SET exam_id = ? WHERE question_id = ? AND page_id = ? AND exam_id IS NULL", exam, question, page)
+    }
+
+    /**
+     * For questions from before 0.7.4. The number of the book stood in some texts, so two equal readings seemed to differ, and
+     * a hint such as "Answer it page 334" was taken for an answer. Returns how many were changed.
+     */
+    fun clean(): Int = db.together {
+        val numbers = HashMap<Long, Int>(); db.query("SELECT question_id, number FROM seen WHERE number IS NOT NULL") { it.long(0) to it.int(1) }.forEach { (q, n) -> numbers.putIfAbsent(q, n) }
+        var n = 0
+        for (q in questions("WHERE q.kind IN ('mcq', 'written') AND q.made = 0 AND COALESCE(q.source, '') <> 'user'")) {
+            val number = numbers[q.id]; val text = Reading.bare(q.text, number, q.options.isNotEmpty() && q.kind == Kind.MCQ).ifEmpty { q.text }
+            val other = q.doubt?.takeIf { it.startsWith("{") }?.let(Reading::jsonIn)?.let { o -> with(Reading) { Reading.bare(o["q"].text().orEmpty(), number, true) to unpack(o["o"].text()) } }
+            val same = other != null && Misread.agree(text, q.options, other.first, other.second)
+            val doubt = if (other == null) q.doubt else if (same) null else buildJsonObject { put("q", other.first); put("o", other.second.packed()) }.toString()
+            val hint = q.source == "printed" && Reading.elsewhere(q.explanation)
+            if (text == q.text && doubt == q.doubt && !hint) continue
+            db.run("UPDATE question SET text = ?, doubt = ?, note = CASE WHEN note = ? AND ? THEN NULL ELSE note END WHERE id = ?", text, doubt, DIFFER, if (same) 1 else 0, q.id)
+            // Without an answer it is written by the AI the next time, or when the person asks for it.
+            if (hint) db.run("UPDATE question SET explanation = NULL, source = NULL" + (if (q.kind == Kind.WRITTEN) ", options = '[]', note = NULL, status = 'NEEDS_REVIEW'" else "") + " WHERE id = ?", q.id)
+            if (text != q.text) finder.put(Stored(q.id, text, q.options, q.kind == Kind.WRITTEN))
+            n++
+        }
+        n
     }
 
     fun delete(id: Long) = db.together {

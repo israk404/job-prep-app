@@ -32,10 +32,13 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         private const val EARLY = 40
         private const val TEXT_PER_REQUEST = 5000
         private const val LIVE = "q.kind = 'mcq' AND q.checked = 0 AND q.review <> 2 AND q.status <> 'INCOMPLETE'"
+        /** Stands in "reread" while the person waits for a better version of a note, a word or a written answer. */
+        const val BETTER = 2
         /** Notes, words and written questions that an AI made and nobody has checked. */
-        private const val CARDS = "q.kind <> 'mcq' AND q.checked = 0 AND q.review <> 2"
-        /** Written questions without an answer. What the AI has left out once is not asked for again. */
-        private const val UNANSWERED = "q.kind = 'written' AND q.review = 0 AND q.checked = 1 AND q.status <> 'INCOMPLETE' AND q.explanation IS NULL AND q.options = '[]' AND q.note IS NULL"
+        private const val CARDS = "q.kind <> 'mcq' AND q.checked = 0 AND q.review <> 2 AND q.reread <> $BETTER"
+        /** Written questions without an answer, or only with the one the source prints. What the AI has left out once is not asked for again. */
+        private const val UNANSWERED = "q.kind = 'written' AND q.review = 0 AND q.status <> 'INCOMPLETE' AND (q.reread = $BETTER OR q.checked = 1 AND COALESCE(q.note, '') IN ('', '${Store.DIFFER}') AND (q.explanation IS NULL AND q.options = '[]' OR q.source = 'printed'))"
+        private const val TO_IMPROVE = "q.kind IN ('note', 'word') AND q.reread = $BETTER AND q.review <> 2"
         private const val CROPS = 4
         private const val SORT = 40
         /** Settled questions that nobody has filed, or whose answer nobody has judged as lasting. */
@@ -47,7 +50,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
 
     fun waitingPages() = db.count("SELECT COUNT(*) FROM page WHERE state = 'queue'")
     private fun waitingAnswers() = db.count("SELECT COUNT(*) FROM question q WHERE $LIVE")
-    fun waitingChecks() = waitingAnswers() + db.count("SELECT COUNT(*) FROM question q WHERE ($CARDS) OR ($UNANSWERED)")
+    fun waitingChecks() = waitingAnswers() + db.count("SELECT COUNT(*) FROM question q WHERE ($CARDS) OR ($UNANSWERED) OR ($TO_IMPROVE)")
     fun waitingLooks() = db.count("SELECT COUNT(*) FROM question WHERE reread = 1")
     fun withoutSubject() = db.count("SELECT COUNT(*) FROM question q WHERE $UNSORTED AND q.subject IS NULL")
 
@@ -138,6 +141,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         nameExams()
         lookAgain()
         check()
+        improve()
         answerWritten()
         checkCards()
         sort()
@@ -182,12 +186,14 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         return next.takeWhile { size += it.text.length; size <= TEXT_PER_REQUEST || it.id == first.id }
     }
 
-    /** Notes and new questions need more understanding than copying, so the best AI writes them. When it cannot, the usual one does. */
-    private fun makers(pictures: Boolean = false): List<Model> = listOfNotNull(ai.model(Role.JUDGE), ai.model(Role.FIRST), ai.model(Role.READ)).distinct().filter { !pictures || ai.data.sees(it) }
+    /** Notes, new questions and written answers need more understanding than copying, so the best AI writes them. When it cannot, the next one does. */
+    private fun makers(pictures: Boolean = false): List<Model> = ai.makers().filter { !pictures || ai.data.sees(it) }
+    /** Which AI wrote what in this run, so that another one looks at it. */
+    private val writers = java.util.concurrent.ConcurrentHashMap<Long, String>()
 
     /** Asks the first of [models] that answers. One that has no more free requests today or is gone is passed over. */
-    private fun ask(models: List<Model>, purpose: String, prompt: String, images: List<ByteArray>, fine: Boolean): Pair<Model, String> {
-        for ((i, m) in models.withIndex()) try { return m to ai.ask(m, purpose, prompt, images, fine) } catch (e: AiTrouble) {
+    private fun ask(models: List<Model>, purpose: String, prompt: String, images: List<ByteArray> = emptyList(), fine: Boolean = true, care: Int = 0): Pair<Model, String> {
+        for ((i, m) in models.withIndex()) try { return m to ai.ask(m, purpose, prompt, images, fine, care = care) } catch (e: AiTrouble) {
             if (i == models.size - 1 || e.kind !in setOf(Trouble.DAILY_LIMIT, Trouble.NO_MODEL, Trouble.BUSY, Trouble.BAD_KEY, Trouble.NO_CREDIT)) throw e
         }
         throw AiTrouble(Trouble.NO_KEY, "")
@@ -201,10 +207,10 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         // Printed questions are copied by the AI that reads. Everything that has to be made comes from another request to a better one.
         val copy = if (none && !(first.mode == "typed" && Reading.hasOptions(first.text))) emptySet() else batch.makes.filter { it in Kind.QUESTIONS }.toSet(); var make = batch.makes - copy
         val texts = pages.map { it.text }; val next = after(pages.last())
-        var reader: Model? = null
-        fun fetch(models: List<Model>, purpose: String, prompt: String): ReadPage? {
+        var reader: Model? = null; var maker: Model? = null
+        fun fetch(models: List<Model>, purpose: String, prompt: String, care: Int = 0): ReadPage? {
             if (models.isEmpty()) throw AiTrouble(Trouble.NO_KEY, "")
-            for (attempt in 1..2) { val (m, reply) = ask(models, purpose, prompt, images, !first.exact); if (reader == null) reader = m; Reading.parse(reply)?.let { return it } }
+            for (attempt in 1..2) { val (m, reply) = ask(models, purpose, prompt, images, !first.exact, care); if (reader == null) reader = m; if (care > 0) maker = m; Reading.parse(reply)?.let { return it } }
             return null
         }
         val copied = if (copy.isEmpty()) ReadPage(null, emptyList()) else fetch(listOfNotNull(ai.model(Role.READ)), "read", when (first.mode) { "image" -> Reading.imagePrompt(copy, limits); "typed" -> Reading.typedPrompt(texts, next, copy, limits); else -> Reading.textPrompt(texts, next, copy, limits) })
@@ -212,7 +218,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         // It only looked like questions, so some are made after all.
         if (none && copied.questions.isEmpty() && copied.left.isEmpty()) make = batch.makes
         val home = belongs(first)
-        val new = if (make.isEmpty()) ReadPage(null, emptyList()) else fetch(makers(images.isNotEmpty()), "make", Making.prompt(first.mode, texts, next, make, limits, none, home?.takeIf { it.many && it.topic != null }?.let { Making.About(it.topic!!, it.rules) })) ?: return fail(pages, "The AI's reply for this page could not be understood.")
+        val new = if (make.isEmpty()) ReadPage(null, emptyList()) else fetch(makers(images.isNotEmpty()), "make", Making.prompt(first.mode, texts, next, make, limits, none, home?.takeIf { it.many && it.topic != null }?.let { Making.About(it.topic!!, it.rules) }), care = 1) ?: return fail(pages, "The AI's reply for this page could not be understood.")
         val result = ReadPage(copied.heading, copied.questions + new.questions.filter { (if (it.written) Kind.WRITTEN else Kind.MCQ) in make }, new.notes, new.words, copied.left)
         // Whatever the AI did, only the numbers the person asked for are taken.
         val (over, mine) = result.questions.filter { Kind.WRITTEN in batch.makes || !it.written }.filter { Kind.MCQ in batch.makes || it.written }.partition { !it.made && limits.outside(it.number) }
@@ -225,7 +231,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
             // What was left out before may belong to another exam, so its name is looked for.
             val exam = batch.exam?.takeIf { batch.way == Batch.ONE && first.limits }?.let(store::examNamed)
             var added = 0; var known = 0
-            fun note(a: Store.Added) { when (a) { is Store.Added.New -> added++; is Store.Added.Known -> known++ } }
+            fun note(a: Store.Added) { when (a) { is Store.Added.New -> added++; is Store.Added.Known -> known++ }; maker?.let { writers[a.id] = it.base } }
             for ((q, doubt, unsure) in looked) {
                 if (q.question.isBlank() && q.options.all { it.isBlank() }) continue
                 val on = if (pages.size == 1) first else BanglaText.grams(q.question + q.options.joinToString(" "), 4).let { g -> pages[grams.indices.maxByOrNull { i -> g.count { x -> x in grams[i] } }!!] }
@@ -268,7 +274,8 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         fun lacking(q: ReadQuestion) = !q.written && Misread.lacksOptions(q.options, usual)
         val flagged = read.withIndex().filter { (_, q) -> q.question.isNotBlank() && (offline.isEmpty() || lacking(q) || if (exact) Misread.unseenWords(q.question, q.options, offline).isNotEmpty() else Misread.needsSecondLook(q.question, q.options, offline)) }
         fun look(eyes: Model, at: List<IndexedValue<ReadQuestion>>): Map<Int, ReadQuestion> = if (at.isEmpty() || images.isEmpty()) emptyMap() else try {
-            Reading.parse(ai.ask(eyes, "look again", Reading.againPrompt(at.map { it.index + 1 to it.value }, ::lacking), images))?.questions.orEmpty().mapNotNull { q -> q.number?.let { it - 1 to q } }.toMap()
+            // The number of the reply is only the place in this list, so the printed one has to be taken off here.
+            Reading.parse(ai.ask(eyes, "look again", Reading.againPrompt(at.map { it.index + 1 to it.value }, ::lacking), images))?.questions.orEmpty().mapNotNull { q -> q.number?.let { it - 1 to q.copy(question = Reading.bare(q.question, read.getOrNull(it - 1)?.number, q.options.isNotEmpty())) } }.toMap()
         } catch (e: AiTrouble) {
             if (e.kind == Trouble.STOPPED) throw e
             warnings += "Second reading skipped for some questions: " + e.message
@@ -312,7 +319,8 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         }
     }
 
-    private fun compare(q: Question, seen: ReadQuestion) {
+    private fun compare(q: Question, read: ReadQuestion) {
+        val seen = read.copy(question = Reading.bare(read.question, db.one("SELECT number FROM seen WHERE question_id = ? AND number IS NOT NULL ORDER BY page_id = ? DESC LIMIT 1", q.id, q.pageId ?: 0L) { it.int(0) }, read.options.isNotEmpty()))
         if (q.status == Status.INCOMPLETE && q.kind == Kind.MCQ && Answers.isComplete(seen.question, seen.options)) {
             db.run("UPDATE question SET text = ?, options = ?, status = ?, note = NULL, doubt = NULL, checked = 0 WHERE id = ?", seen.question, seen.options.packed(), Status.NEEDS_REVIEW.name, q.id)
             if (seen.explanation != null && q.explanation == null) db.run("UPDATE question SET explanation = ?, source = 'printed' WHERE id = ?", seen.explanation, q.id)
@@ -322,7 +330,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         val same = Misread.agree(q.text, q.options, seen.question, seen.options)
         val note = if (same) "Read again from the picture: the same text." else "Read again from the picture: the text differs."
         db.run("UPDATE question SET doubt = ?, note = ? WHERE id = ?", if (same) null else buildJsonObject { put("q", seen.question); put("o", seen.options.packed()) }.toString(), note, q.id)
-        if (seen.explanation != null && (q.explanation == null || q.source == "ai")) db.run("UPDATE question SET explanation = ?, source = 'printed', checked = 0 WHERE id = ?", seen.explanation, q.id)
+        if (q.kind == Kind.MCQ && seen.explanation != null && (q.explanation == null || q.source == "ai")) db.run("UPDATE question SET explanation = ?, source = 'printed', checked = 0 WHERE id = ?", seen.explanation, q.id)
     }
 
     // ---- exams ----
@@ -466,7 +474,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
 
     // ---- notes, words and written questions ----
 
-    /** A paper prints only the questions, so an AI writes the model answers. Another one looks at them in [checkCards]. */
+    /** A paper prints only the questions, so an AI writes the model answers, and builds on what the source prints. Another one looks at them in [checkCards]. */
     private fun answerWritten() {
         val total = db.count("SELECT COUNT(*) FROM question q WHERE $UNANSWERED")
         var done = 0; var silent = 0
@@ -474,15 +482,39 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
             val batch = Written.together(store.questions("WHERE $UNANSWERED ORDER BY q.page_id, q.id LIMIT 8"))
             if (batch.isEmpty()) break
             progress = progress.copy(stage = "Writing answers", done = done, total = total)
-            val got = Written.parse(ask(makers(), "write answers", Written.prompt(batch), emptyList(), true).second)
+            val again = db.query("SELECT id FROM question q WHERE $UNANSWERED AND q.reread = $BETTER") { it.long(0) }.toSet()
+            val (writer, reply) = ask(makers(), "write answers", Written.prompt(batch, again), care = 1)
+            val got = Written.parse(reply)
             // One empty reply may be an accident.
             if (got.isEmpty() && silent++ == 0) continue
             db.together { batch.forEachIndexed { i, q ->
                 val a = got[i + 1]
-                if (a == null) db.run("UPDATE question SET note = ? WHERE id = ?", "The AI wrote no answer for this question.", q.id)
-                else db.run("UPDATE question SET options = ?, explanation = ?, source = 'ai', checked = 0 WHERE id = ?", a.points.packed(), a.text, q.id)
+                if (a == null) db.run("UPDATE question SET note = ?, checked = 1, reread = 0 WHERE id = ?", "The AI wrote no answer for this question.", q.id)
+                else {
+                    writers[q.id] = writer.base
+                    db.run("UPDATE question SET options = ?, explanation = ?, source = 'ai', old_explanation = COALESCE(?, old_explanation), tip = ?, note = ?, checked = 0, reread = 0 WHERE id = ?", a.points.packed(), a.text, Written.printed(q), a.tip, a.wrong, q.id)
+                }
             } }
             done += batch.size; steps++; silent = 0
+        }
+    }
+
+    /** Writes the notes and words again that the person wants to have better, each from what it says now. */
+    private fun improve() {
+        val all = store.questions("WHERE $TO_IMPROVE ORDER BY q.id")
+        for ((done, q) in all.withIndex()) {
+            progress = progress.copy(stage = "Writing it better", done = done, total = all.size)
+            val now = (listOf(q.text) + if (q.kind == Kind.NOTE) q.options.map(Notes::plain) else listOf("Meaning", "Same meaning", "Opposite", "Example").zip(q.options).filter { it.second.isNotEmpty() }.map { (n, v) -> "$n: $v" }).joinToString("\n")
+            val prompt = Making.prompt("typed", listOf(now), null, setOf(q.kind), Limits(), false, better = true)
+            // One empty reply may be an accident.
+            for (attempt in 1..2) {
+                val (writer, reply) = ask(makers(), "make", prompt, care = 1); val r = Reading.parse(reply)
+                val n = r?.notes?.firstOrNull()?.takeIf { q.kind == Kind.NOTE }; val w = r?.words?.firstOrNull()?.takeIf { q.kind == Kind.WORD }
+                if (n != null) db.run("UPDATE question SET options = ?, tip = ?, note = ?, checked = 0 WHERE id = ?", r.notes.flatMap { it.lines }.sortedBy(Notes::added).packed(), n.tip, n.doubt, q.id)
+                if (w != null) db.run("UPDATE question SET options = ?, tip = ?, note = NULL, checked = 0 WHERE id = ?", listOf(w.meaning, w.same.orEmpty(), w.opposite.orEmpty(), w.example.orEmpty()).packed(), w.tip, q.id)
+                if (n != null || w != null) { writers[q.id] = writer.base; break }
+            }
+            db.run("UPDATE question SET reread = 0 WHERE id = ?", q.id); steps++
         }
     }
 
@@ -490,23 +522,30 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
     private fun checkCards() {
         val total = db.count("SELECT COUNT(*) FROM question q WHERE $CARDS")
         if (total == 0) return
-        val writer = makers().firstOrNull()
-        val models = listOfNotNull(ai.model(Role.SECOND), ai.model(Role.FIRST), ai.model(Role.JUDGE)).distinct().let { all -> all.filter { it.base != writer?.base }.ifEmpty { all } }
+        val best = makers().firstOrNull()?.base; val all = listOfNotNull(ai.model(Role.SECOND), ai.model(Role.FIRST), ai.model(Role.JUDGE)).distinct()
         var done = 0
         while (true) {
-            val batch = store.questions("WHERE $CARDS ORDER BY q.page_id, q.id LIMIT $BATCH")
+            // What different AIs wrote is not looked at together, because nobody checks their own work.
+            val waiting = store.questions("WHERE $CARDS ORDER BY q.page_id, q.id LIMIT $BATCH"); val writer = waiting.firstOrNull()?.let { writers[it.id] } ?: best
+            val batch = waiting.takeWhile { (writers[it.id] ?: best) == writer }
             if (batch.isEmpty()) break
-            progress = progress.copy(stage = "Checking notes and words", done = done, total = total)
+            val models = all.filter { it.base != writer }.ifEmpty { all }
+            progress = progress.copy(stage = if (batch.all { it.kind == Kind.WRITTEN }) "Checking written answers" else "Checking notes and words", done = done, total = total)
             // The person's own text goes along, so the cards can be compared with it.
             val from = batch.filter { it.kind != Kind.WORD }.mapNotNull { it.pageId }.distinct().mapNotNull { p -> store.pages("id = ? AND mode <> 'image'", p).firstOrNull() }.filter { belongs(it)?.rules != true }
-            val items = batch.mapIndexed { i, q -> Making.Item(i + 1, q.kind, q.text, q.options, q.explanation, from.indexOfFirst { it.id == q.pageId && q.kind != Kind.WORD }.takeIf { it >= 0 }) }
+            val items = batch.mapIndexed { i, q -> Making.Item(i + 1, q.kind, q.text, q.options, q.explanation, from.indexOfFirst { it.id == q.pageId && q.kind != Kind.WORD }.takeIf { it >= 0 }, q.tip) }
             var checks = emptyMap<Int, Making.Check>()
-            optional { checks = Making.parseChecks(ask(models, "check cards", Making.checkPrompt(items, from.map { it.text.take(5000) }), emptyList(), true).second) }
+            optional { checks = Making.parseChecks(ask(models, "check cards", Making.checkPrompt(items, from.map { it.text.take(5000) }), care = 1).second) }
             db.together {
                 batch.forEachIndexed { i, q ->
                     val c = checks[i + 1]
-                    val note = listOfNotNull(q.note?.let { "The AI that wrote this doubts the source: $it" }, c?.problem, "No second AI has looked at this.".takeIf { c == null }).joinToString(" ").ifEmpty { "A second AI found nothing wrong." }
-                    val clear = c != null && c.ok && q.note == null
+                    val (stay, go) = if (c == null || q.kind != Kind.NOTE) q.options to emptyList() else Making.without(q.options, c.drop)
+                    // Nothing would be left of a note that the AI wrote alone, so the person looks at it.
+                    val empty = stay.isEmpty() && go.isNotEmpty()
+                    if (go.isNotEmpty() && !empty) db.run("UPDATE question SET options = ? WHERE id = ?", stay.packed(), q.id)
+                    if (c != null && 0 in c.drop) db.run("UPDATE question SET tip = NULL WHERE id = ?", q.id)
+                    val note = listOfNotNull(q.note?.let { "The AI that wrote this doubts the source: $it" }, c?.problem, "No second AI has looked at this.".takeIf { c == null }, "The second AI could not confirm this. Compare it with another source.".takeIf { empty && c?.problem == null }).joinToString(" ").ifEmpty { "A second AI found nothing wrong." }
+                    val clear = c != null && c.ok && q.note == null && !empty
                     db.run("UPDATE question SET status = ?, note = ?, checked = 1 WHERE id = ?", (if (clear) Status.VERIFIED else Status.NEEDS_REVIEW).name, note, q.id)
                     if (c != null) file(q, listOf(c.filed))
                 }

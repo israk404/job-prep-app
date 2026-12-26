@@ -5,7 +5,9 @@ import { SIZE, sizeOf } from './today.js';
 import { APPS, useApp, handOver } from './askai.js';
 import { rulesLine } from './rules.js';
 
-const ROLE = { READ: 'Reads the pages', LOOK: 'Reads doubtful questions again', FIRST: 'Solves the questions', SECOND: 'Gives a second opinion', JUDGE: 'Decides when the two differ, writes notes, new questions and model answers' };
+const ROLE = { READ: 'Reads the pages', LOOK: 'Reads doubtful questions again', FIRST: 'Solves the questions', SECOND: 'Gives a second opinion', JUDGE: 'Decides when the two differ' };
+/** The best AI there is a key for also writes. */
+const roleOf = (j, jobs) => ROLE[j.role] + (j.role === (jobs.some(x => x.role === 'JUDGE' && x.now) ? 'JUDGE' : 'SECOND') ? ', writes notes, new questions and written answers' : '');
 /** While the strong lock is on, a smaller goal starts a day later. */
 const set = async (name, value) => { const s = await api('set', { name, value }); if (s.later) setTimeout(() => say(`This makes the day easier, so it starts ${when(s.later)}. You can cancel it under Rules.`), 100); return s; };
 const back = (to = 'settings') => btn('‹ Back', () => location.hash = to, 'plain back');
@@ -79,7 +81,7 @@ function ai(s, again) {
   const own = s.ai.jobs.filter(j => j.own);
   return [back(), h('h1', 'AI'),
     h('h2', 'Keys'), h('div.card', h('p.small.soft', 'Keys stay on this phone, locked by Android. They are never put in a backup.'), shown.map(keyRow), more.length > 0 && h('details', h('summary', 'Other companies'), more.map(keyRow)), h('label.button.wide', { style: 'margin-top:6px' }, 'Import keys from a JSON file', filePicker('.json,application/json,text/plain', false, async ([f]) => { const r = await api('importKeys', { text: await f.text() }); say(`Saved: ${r.saved.map(p => names[p]).join(', ')}` + (r.extra ? '. Only one key per company is used.' : '')); await again(); }))),
-    h('h2', 'Models'), h('div.card', h('p.small.soft', `The list is from ${day(s.ai.date)}. The app chooses by your keys.`), h('div.lines', s.ai.jobs.map(j => h('div.plainline', h('span.small.soft', ROLE[j.role]), h('br'), j.now ? h('b', j.now.model) : 'Not used, add a second key', j.now && h('span.small.soft', h('br'), `${j.now.company}, ${priced(j.now)}`)))),
+    h('h2', 'Models'), h('div.card', h('p.small.soft', `The list is from ${day(s.ai.date)}. The app chooses by your keys.`), h('div.lines', s.ai.jobs.map(j => h('div.plainline', h('span.small.soft', roleOf(j, s.ai.jobs)), h('br'), j.now ? h('b', j.now.model) : 'Not used, add a second key', j.now && h('span.small.soft', h('br'), `${j.now.company}, ${priced(j.now)}`)))),
       own.length > 0 && h('p.small.soft', { style: 'margin-top:12px' }, `You chose ${own.length === 1 ? 'one of them' : 'some of them'} yourself in an earlier version. `, btn('Use the list instead', act(async () => { for (const j of own) await set('model.' + j.role, ''); say('The app chooses from the list again'); }, again), 'inline')),
       h('div.actions', btn('Update the models', () => location.hash = 'settings/aiupdate', 'main'))),
     h('h2', 'Cost'), h('div.card', h('div.row', h('span', 'Spent this month'), h('b.num', money(s.spent))), field('Stop when a month reaches (US dollars)', limit), h('div.actions', { style: 'margin-top:8px' }, btn('Save limit', act(async () => { await set('limit', limit.value); say('Limit saved'); }, again))),
@@ -119,7 +121,7 @@ function aiupdate(s, again) {
 const SEAL = { ok: ['✓', 'offered and working'], weak: ['!', 'no other does better, but it makes mistakes'], unknown: ['?', 'could not be checked, there is no key or no connection'], gone: ['✕', 'not offered'] };
 function compare(r, again) {
   const changed = r.jobs.filter(j => !j.same), line = m => m ? [h('b', m.model), h('span.small.soft', ` ${m.company}, ${priced(m)}`)] : h('span.soft', 'Not used');
-  return [h('h3', changed.length ? `${count(changed.length, 'job')} would change` : 'You already have the best list'), h('div.lines', r.jobs.map(j => h('div.plainline', h('span.small.soft', ROLE[j.role]), h('br'), !j.same && h('span.was', line(j.now), h('br')), line(j.next), j.next && h('span.small.seal.' + (j.state ?? 'unknown'), h('br'), `${(SEAL[j.state] ?? SEAL.unknown)[0]} ${j.why ?? (SEAL[j.state] ?? SEAL.unknown)[1]}` + (j.words ? `, reads ${j.reads} of ${j.words} Bangla words right` : ''))))),
+  return [h('h3', changed.length ? `${count(changed.length, 'job')} would change` : 'You already have the best list'), h('div.lines', r.jobs.map(j => h('div.plainline', h('span.small.soft', roleOf(j, r.jobs.map(x => ({ role: x.role, now: x.next })))), h('br'), !j.same && h('span.was', line(j.now), h('br')), line(j.next), j.next && h('span.small.seal.' + (j.state ?? 'unknown'), h('br'), `${(SEAL[j.state] ?? SEAL.unknown)[0]} ${j.why ?? (SEAL[j.state] ?? SEAL.unknown)[1]}` + (j.words ? `, reads ${j.reads} of ${j.words} Bangla words right` : ''))))),
     r.removed.length > 0 && h('p.small.soft', `Left out: ${r.removed.map(x => `${x.model} (${x.why})`).join(', ')}.`),
     r.weak.length > 0 && h('p.small.soft', `Not used for reading: ${r.weak.map(x => `${x.model} (${x.reads} of ${x.words} Bangla words right)`).join(', ')}.`),
     r.companies.length > 0 && h('div.note.warn', h('b', 'New company'), r.companies.map(c => h('p', `${c.name}. Its key would be sent to ${new URL(c.address).host}. Add a key only if you know this company.`))),

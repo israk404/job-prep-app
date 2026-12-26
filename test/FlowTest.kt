@@ -852,6 +852,98 @@ class FlowTest {
         val b = phone("b"); b.keeper.offer(a.keeper.fresh().second); b.ask("restore"); assertEquals(a.ask("written").toString(), b.ask("written").toString()); b.keeper.offer(a.keeper.fresh().second); b.ask("restore", """{"merge":true}"""); assertEquals(a.ask("home").at("questions").s(), b.ask("home").at("questions").s())
     }
 
+    @Test fun aQuestionAloneBecomesANoteAWordAndAnAnswer() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}"""); val q = "মুজিবনগর সরকার সম্পর্কে লিখুন।"
+        reply = { _, p -> when {
+            p.startsWith("The reader prepares") -> """{"written":[{"n":null,"q":"$q","form":"short","m":null,"p":[],"x":null,"tip":null,"new":false}],"notes":[{"h":"মুজিবনগর সরকার","l":[],"plus":["গঠিত হয় [[১০ এপ্রিল ১৯৭১]]","শপথ নেয় [[১৭ এপ্রিল ১৯৭১]]","রাজধানী ছিল [[ঢাকা]]"],"tip":"১০-এ গঠন, ১৭-তে শপথ।","doubt":null}],"words":[{"w":"শপথ","m":"প্রতিজ্ঞা","s":null,"a":null,"e":null,"tip":"ভুল সূত্র"}]}"""
+            p.startsWith("These are questions of written exams") -> { assertTrue(p, "[short] $q" in p); assertFalse("nothing was printed", "Printed answer" in p); """{"answers":[{"id":1,"p":["গঠন: ১০ এপ্রিল ১৯৭১","শপথ: ১৭ এপ্রিল ১৯৭১"],"x":"মুজিবনগর সরকার গঠিত হয় ১০ এপ্রিল ১৯৭১।","tip":"১০ আর ১৭"}]}""" }
+            p.startsWith("Another AI made") -> { assertTrue(p, "+3 রাজধানী ছিল ঢাকা" in p && "Tip: ১০-এ গঠন, ১৭-তে শপথ।" in p && "=== SOURCE 1 ===" in p); buildJsonObject { putJsonArray("checks") { Regex("(?m)^(\\d+)\\. (.+)$").findAll(p.substringAfter("=== CARDS ===")).forEach { m -> addJsonObject { put("id", m.groupValues[1].toInt()); put("ok", true); put("problem", JsonNull); putJsonArray("drop") { if (m.groupValues[2] == "মুজিবনগর সরকার") add("+3") else if (m.groupValues[2] == "শপথ") add("tip") }; put("s", "bangladesh"); put("t", 3); put("v", false) } } } }.toString() }
+            else -> "{}" } }
+        a.call("addText", buildJsonObject { put("text", q); putJsonArray("makes") { add("written"); add("note"); add("word") } }); a.run(); assertNull(a.job.progress.message)
+        // The best AI writes, and another one checks.
+        for (start in listOf("The reader prepares", "These are questions of written exams")) assertTrue(asked.single { it.second.startsWith(start) }.first.endsWith("gemini-3.8-flash")); assertFalse("gemini-3.8-flash" in asked.single { it.second.startsWith("Another AI made") }.first)
+        val ready = a.ask("queue", """{"filter":"ready"}""").at("ids").jsonArray; assertEquals(3, ready.size); fun cards() = a.ask("cards", """{"ids":$ready}""").jsonArray.associateBy { it.at("kind").s() }
+        cards().getValue("note").let { n -> assertEquals(listOf("গঠিত হয় [[১০ এপ্রিল ১৯৭১]]", "শপথ নেয় [[১৭ এপ্রিল ১৯৭১]]"), n.at("options").jsonArray.map { it.s() }); assertEquals(listOf("0", "1"), n.at("added").jsonArray.map { it.s() }); assertEquals("১০-এ গঠন, ১৭-তে শপথ।", n.at("tip").s()) }
+        assertEquals("null", cards().getValue("word").at("tip").toString()); cards().getValue("written").let { w -> assertEquals("১০ আর ১৭", w.at("tip").s()); assertEquals("মুজিবনগর সরকার গঠিত হয় ১০ এপ্রিল ১৯৭১।", w.at("explanation").s()); assertEquals("null", w.at("old").toString()) }
+        // Approved, nothing is marked any more. Taken back, it is.
+        val u = a.ask("approveMany", """{"ids":$ready}"""); assertEquals(0, cards().getValue("note").at("added").jsonArray.size); a.ask("undo", """{"token":${u.at("undo").s()}}"""); assertEquals(2, cards().getValue("note").at("added").jsonArray.size)
+        val note = cards().getValue("note").at("id").s(); a.ask("approve", """{"id":$note}""").let { assertEquals("approving is no writing", "A second AI found nothing wrong.", cards().getValue("note").at("note").s()) }; assertEquals(0, cards().getValue("note").at("added").jsonArray.size)
+        a.ask("approve", """{"id":$note,"tip":"আমার নিজের সূত্র"}"""); a.ask("approveMany", """{"ids":$ready}""")
+        a.ask("session", """{"kind":"note"}""").at("0").let { assertEquals("আমার নিজের সূত্র", it.at("tip").s()); assertEquals("গঠিত হয় [[১০ এপ্রিল ১৯৭১]]", it.at("options", "0").s()) }; assertEquals("আমার নিজের সূত্র", a.ask("topic", """{"subject":"bangladesh","topic":"${cards().getValue("note").at("topic").s()}"}""").at("note", "0", "tip").s())
+        val b = phone("b"); b.keeper.offer(a.keeper.fresh().second); b.ask("restore"); assertEquals(a.ask("cards", """{"ids":$ready}""").toString(), b.ask("cards", """{"ids":$ready}""").toString())
+        // Nothing of it can be confirmed: the person decides.
+        reply = { _, p -> if (p.startsWith("Another AI made")) """{"checks":[{"id":1,"ok":true,"problem":null,"drop":["+1"]}]}""" else """{"notes":[{"h":"আরেকটি","l":[],"plus":["একটি তথ্য"],"tip":null}]}""" }
+        a.call("addText", buildJsonObject { put("text", "আরেকটি প্রশ্ন কী?"); putJsonArray("makes") { add("note") } }); a.run(); a.ask("cards", """{"ids":${a.ask("queue", """{"kind":"note"}""").at("ids")}}""").at("0").let { assertEquals("problem", it.at("why").s()); assertEquals("একটি তথ্য", it.at("options", "0").s()); assertTrue("could not confirm" in it.at("note").s()) }
+    }
+
+    @Test fun whatIsPrintedIsTheBaseOfAWrittenAnswerAndAHintIsNone() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        fun w(n: Int, q: String, x: String) = """{"n":$n,"q":"$q","o":[],"key":null,"x":"$x","pic":false,"written":true,"form":"short","m":5}"""
+        val paper = listOf(w(1, "১। প্রথম প্রশ্নটির উত্তর লিখুন। Answer it page 334", "Answer it page 334"), w(2, "দ্বিতীয় প্রশ্নটির উত্তর লিখুন।", "ছাপা উত্তর দুই"), w(3, "তৃতীয় প্রশ্নটির উত্তর লিখুন।", "ছাপা উত্তর তিন"))
+        // The second reading of the second question differs, and nobody but the person can tell which one is right. It gets its answer all the same.
+        reply = { _, p -> when {
+            "listed below" in p -> """{"questions":[${(paper.take(1) + paper[1].replace("প্রশ্নটির", "প্রশ্নটীর") + paper[2]).joinToString(",")}]}"""
+            p.startsWith("These are questions of written exams") -> { assertTrue(p, "[short, 5 marks] প্রথম প্রশ্নটির উত্তর লিখুন।\n\n" in p && "Printed answer: ছাপা উত্তর দুই" in p && "334\n" !in p); """{"answers":[{"id":1,"p":["এক"],"x":"নতুন উত্তর এক","tip":null},{"id":2,"p":["দুই"],"x":"নতুন উত্তর দুই","wrong":null},{"id":3,"p":["তিন"],"x":"নতুন উত্তর তিন","wrong":"সালটি ভুল।"}]}""" }
+            p.startsWith("Another AI") -> """{"checks":[{"id":1,"ok":true},{"id":2,"ok":true},{"id":3,"ok":true}]}"""
+            else -> """{"exam":null,"questions":[${paper.joinToString(",")}]}""" } }
+        fun take(sha: String) { val f = a.ask("file", """{"sha":"$sha","name":"w.jpg","kind":"image","pages":1}""").s().toLong(); a.ask("pdfPart", """{"id":$f,"at":0,"data":"$b64","last":true}"""); a.ask("add", """{"items":[{"file":$f}],"makes":["written"],"way":"one","exam":{"name":"Bank Officer Written","year":2024}}"""); a.ask("start"); while (true) { val t = a.ask("todoNext", """{"who":"w"}"""); if (t !is JsonObject || "busy" in t) break; a.call("page", buildJsonObject { listOf("batch", "file", "no").forEach { put(it, t.at(it)) }; put("todo", t.at("id")); put("part", 0); put("mode", "image"); put("whole", false); put("text", sha); putJsonArray("images") { add(b64) } }); a.ask("todoDone", """{"id":${t.at("id").s()}}""") }; a.job.join() }
+        take("w1"); fun card(t: String) = a.ask("cards", """{"ids":[${a.store.db.query("SELECT id FROM question WHERE text LIKE '$t%'") { it.long(0) }.single()}]}""").at("0")
+        card("প্রথম").let { assertEquals("প্রথম প্রশ্নটির উত্তর লিখুন।", it.at("text").s()); assertEquals("নতুন উত্তর এক", it.at("explanation").s()); assertEquals("null", it.at("old").toString()); assertEquals("null", it.at("why").toString()) }
+        card("দ্বিতীয়").let { assertEquals("নতুন উত্তর দুই", it.at("explanation").s()); assertEquals("ছাপা উত্তর দুই", it.at("old").s()); assertEquals("ai", it.at("source").s()); assertEquals("differ", it.at("why").s()); assertEquals("দ্বিতীয় প্রশ্নটীর উত্তর লিখুন।", it.at("other", "text").s()) }; card("তৃতীয়").let { assertEquals("problem", it.at("why").s()); assertEquals("The AI that wrote this doubts the source: সালটি ভুল।", it.at("note").s()) }
+        a.ask("approve", """{"id":${card("দ্বিতীয়").at("id").s()}}"""); assertFalse("other" in card("দ্বিতীয়").jsonObject)
+        // The same paper once more does not put the printed answer back.
+        asked.clear(); take("w2"); assertEquals("নতুন উত্তর দুই", card("দ্বিতীয়").at("explanation").s()); assertTrue(asked.none { it.second.startsWith("These are questions of written") }); assertEquals("3", a.ask("home").at("questions").s())
+    }
+
+    @Test fun theAiWritesItBetterWhenThePersonWants() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        reply = { _, p -> when { p.startsWith("Another AI") -> """{"checks":[{"id":1,"ok":true,"s":"bangladesh","t":1,"v":false},{"id":2,"ok":true,"s":"bangladesh","t":1,"v":false}]}"""; p.startsWith("These are questions") -> """{"answers":[{"id":1,"p":["ক"],"x":"প্রথম উত্তর"}]}"""; else -> """{"written":[{"q":"একটি প্রশ্ন লিখুন।","new":false}],"notes":[{"h":"একটি নোট","l":["শুধু [[নকল]] করা"]}]}""" } }
+        a.call("addText", buildJsonObject { put("text", "একটি লেখা"); putJsonArray("makes") { add("written"); add("note") } }); a.run(); val ids = a.ask("queue").at("ids").jsonArray; a.ask("approveMany", """{"ids":$ids}"""); assertEquals("0", a.ask("waiting").s())
+        fun card(kind: String) = a.ask("cards", """{"ids":$ids}""").jsonArray.first { it.at("kind").s() == kind }
+        val note = card("note").at("id").s(); val paper = card("written").at("id").s(); a.ask("answer", """{"id":$note,"chosen":1,"ms":3000}""")
+        // No free requests today: what was there stays, and the work goes on tomorrow.
+        reply = { _, _ -> null }; a.ask("improve", """{"ids":[$note,$paper]}"""); a.job.join(); assertEquals("DAILY_LIMIT", a.ask("status").at("trouble").s()); assertEquals("2", a.ask("waiting").s()); assertEquals("শুধু [[নকল]] করা", card("note").at("options", "0").s()); assertEquals("প্রথম উত্তর", card("written").at("explanation").s()); assertEquals("open", card("note").at("why").s())
+        reply = { _, p -> when { p.startsWith("Another AI") -> """{"checks":[{"id":1,"ok":true,"s":"bangladesh","t":1,"v":false},{"id":2,"ok":true,"s":"bangladesh","t":1,"v":false}]}"""
+            p.startsWith("These are questions") -> { assertTrue(p, "wants a better one, easier to understand and to remember: প্রথম উত্তর" in p); """{"answers":[{"id":1,"p":["খ"],"x":"ভালো উত্তর","tip":"সূত্র"}]}""" }
+            else -> { assertTrue(p, "clearly better" in p && p.endsWith("একটি নোট\nশুধু নকল করা")); """{"notes":[{"h":"একটি নোট","l":["সহজ [[কথা]]"],"plus":["আরেকটি [[তথ্য]]"],"tip":"মনে রাখুন"}]}""" } } }
+        a.run(); assertNull(a.job.progress.message); card("note").let { n -> assertEquals(listOf("সহজ [[কথা]]", "আরেকটি [[তথ্য]]"), n.at("options").jsonArray.map { it.s() }); assertEquals("মনে রাখুন", n.at("tip").s()); assertEquals("null", n.at("why").toString()); assertEquals("what was learned stays", "1", n.at("card", "reps").s()) }
+        card("written").let { assertEquals("ভালো উত্তর", it.at("explanation").s()); assertEquals("সূত্র", it.at("tip").s()); assertEquals("null", it.at("old").toString()) }; val before = asked.size; a.run(); assertEquals(before, asked.size)
+        // Approving instead of waiting takes the wish back.
+        reply = { _, _ -> null }; a.ask("improve", """{"ids":[$note]}"""); a.job.join(); a.ask("approve", """{"id":$note}"""); reply = { _, p -> if (p.startsWith("Another AI")) """{"checks":[{"id":1,"ok":true,"s":"bangladesh","t":1,"v":false}]}""" else fail(p).let { "" } }; a.run(); assertEquals("সহজ [[কথা]]", card("note").at("options", "0").s())
+        try { phone("nokey").ask("improve", """{"ids":[1]}"""); fail() } catch (e: AiTrouble) { assertEquals(Trouble.NO_KEY, e.kind) }
+    }
+
+    @Test fun theNumberOfTheBookMakesNoSecondReading() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}"""); val x = sum.copy(n = 107, q = "রহিমের বয়স কত বছর ছিল সেদিন?")
+        // The phone has read something else, so a second AI looks at it. It copies the number too.
+        reply = { m, p -> if (p.startsWith("These images")) page(listOf(if (m.contains("gemini")) x else x.copy(n = 1, q = "১০৭। " + x.q))) else solve(p, right + (x.q to "গ")) }
+        a.importPage(listOf(color), "b.jpg"); a.readAll(); a.ask("cards", """{"ids":[${a.id(1)}]}""").at("0").let { assertEquals(x.q, it.at("text").s()); assertFalse("other" in it.jsonObject); assertEquals("null", it.at("why").toString()) }
+        // Read again from its own picture, the number is no difference either.
+        reply = { _, p -> if (p.startsWith("Each of these")) page(listOf(x.copy(n = 1, q = "107. " + x.q, key = null))) else solve(p, right + (x.q to "গ")) }
+        a.ask("crop", """{"id":${a.id(1)},"data":"$b64"}"""); a.ask("recheck", """{"ids":[${a.id(1)}],"answers":false,"reading":true}"""); a.run(); assertEquals("Read again from the picture: the same text.", a.ask("cards", """{"ids":[${a.id(1)}]}""").at("0", "note").s())
+    }
+
+    @Test fun questionsFromVersionFiveAreCleanedOnce() {
+        val a = phone("five"); val db = a.store.db; fun put(id: Int, kind: String, text: String, options: List<String>, doubt: String?, why: String?, review: Int) { db.run("INSERT INTO question(id, kind, text, options, answer, status, note, explanation, source, doubt, checked, page_id, created, review) VALUES(?,?,?,?,?,?,?,?,?,?,1,1,1,?)", id, kind, text, options.packed(), if (kind == "mcq") 0 else null, "VERIFIED", if (doubt != null) "Two readings of this question differ. Check the wording." else null, why, if (why == null) null else "printed", doubt, review); db.run("INSERT INTO seen(question_id, page_id, number) VALUES(?, 1, ?)", id, 100 + id) }
+        fun other(q: String, o: List<String>) = buildJsonObject { put("q", q); put("o", o.packed()) }.toString()
+        put(1, "mcq", river.q, river.o, other("101. " + river.q, river.o), null, 0); put(2, "mcq", "১০২। " + sum.q, sum.o, other(sum.q, sum.o.reversed()), "পৃষ্ঠা ৩৩৪ দেখুন", 1); put(3, "written", "১০৩) নদী নিয়ে লিখুন।", emptyList(), null, "Answer it page 334", 1); put(4, "written", "ফল লিখুন।", emptyList(), null, "Answer it page 335", 0); put(5, "mcq", "১৯৭১ সালে কী হয়?", river.o, null, "সবুজ বইয়ে আছে।", 1)
+        db.run("ALTER TABLE question DROP COLUMN tip"); db.run("PRAGMA main.user_version = 5"); db.run("PRAGMA me.user_version = 5"); db.run("DELETE FROM setting WHERE name = 'cleaned'")
+        val b = phone("five"); fun q(id: Long) = b.store.question(id)!!
+        assertEquals(river.q, q(1).text); assertNull(q(1).doubt); assertNull(q(1).note); assertEquals(sum.q, q(2).text); assertTrue("the options still differ", q(2).doubt!!.startsWith("{")); assertNull("no hint as an explanation", q(2).explanation); assertEquals("সবুজ বইয়ে আছে।", q(5).explanation); assertEquals("১৯৭১ সালে কী হয়?", q(5).text)
+        assertEquals("নদী নিয়ে লিখুন।", q(3).text); assertNull(q(3).explanation); assertEquals("1", b.ask("written").at("bare").s()); assertEquals("open", b.ask("cards", """{"ids":[4]}""").at("0", "why").s()); assertNull(q(4).tip); assertNotNull(b.store.finder.find(sum.q, sum.o, false))
+        // Only once: what the person writes later is never touched.
+        b.store.db.run("UPDATE question SET text = '১০৩) নদী নিয়ে লিখুন।' WHERE id = 3"); assertEquals("১০৩) নদী নিয়ে লিখুন।", phone("five").store.question(3)!!.text)
+        // An older backup is cleaned too.
+        val c = phone("c"); c.keeper.offer(b.keeper.fresh().second); c.ask("restore"); assertEquals("নদী নিয়ে লিখুন।", c.store.question(3)!!.text)
+    }
+
+    @Test fun aFewRequestsFollowEachOtherAtOnce() {
+        val db = JdbcDb(File(dir, "x.db"), File(dir, "y.db")); Schema.prepare(db); val keys = PlainKeys().also { it.set("gemini", "k") }; reply = { _, _ -> "{}" }
+        val ai = Ai(db, keys, { Instant.now() }, mapOf("gemini" to "http://127.0.0.1:${server.address.port}/google/"), true, 1500); val m = ai.model(Role.READ)!!; val began = System.currentTimeMillis()
+        repeat(8) { ai.ask(m, "read", "x") }; assertTrue("small work does not wait: ${System.currentTimeMillis() - began}", System.currentTimeMillis() - began < 1400)
+        ai.ask(m, "read", "x"); assertTrue("the limit of a minute holds", System.currentTimeMillis() - began >= 1500)
+    }
+
     @Test fun currentAffairsComeWithTheirSource() {
         var now = Instant.parse("2026-12-26T06:00:00Z"); val a = phone(now = { now }); val p = a.ask("newsAsk", """{"count":20}""").s()
         assertTrue(p, "from 2026-11-26 to 2026-12-26" in p && "About 20 facts" in p && "job_prep_news" in p); assertTrue("no key and no request of our own is needed", asked.isEmpty())

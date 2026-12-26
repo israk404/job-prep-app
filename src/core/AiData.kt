@@ -16,7 +16,7 @@ data class Model(val provider: String, val name: String) {
     companion object { fun of(s: String?): Model? = s?.split("|", limit = 2)?.takeIf { it.size == 2 && it[1].isNotBlank() }?.let { Model(it[0], it[1].trim()) } }
 }
 
-/** A company whose AIs can be used. All except Google are spoken to in the way OpenAI made common. [wait]: least seconds between two requests. */
+/** A company whose AIs can be used. All except Google are spoken to in the way OpenAI made common. [wait]: seconds for each request on average, so that no more than 60 / [wait] go out in a minute. */
 data class Company(val id: String, val name: String, val address: String, val free: Boolean = false, val wait: Double = 0.0, val keys: String? = null) {
     val google get() = id == "gemini" || id == "gemini_paid"
 }
@@ -182,7 +182,7 @@ RULES
 2. Prices are US dollars for 1 million tokens, standard price without discounts, for input and for output. For Google give the price of the paid tier; the app counts a free key as free by itself.
 3. Each job is a list, best choice first. The app takes the first model I have a key for. For LOOK, SECOND and JUDGE it skips a model that already does the job before. Give at least one Google model and one OpenRouter model for every job.
 4. If a present choice is still a good one, keep it. Change only what is better, cheaper or gone.
-5. "wait" is the least number of seconds between two requests with a free Google key, so its limit per minute is kept.
+5. "wait" is 60 divided by the number of requests a free Google key allows in a minute, rounded up, so this limit is kept.
 6. "fields" is optional: extra fields for the request body when a model needs them, for example to keep its thinking short. null removes a field. The app sends "max_tokens" (OpenAI: "max_completion_tokens") and, for Google, "generation_config".
 7. "companies" may also hold a new company if it speaks the OpenAI chat completions format: {"id":"","name":"","address":"https://…/chat/completions","free":true,"wait":2,"keys":"page where the key is made"}.
 

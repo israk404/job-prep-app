@@ -287,9 +287,40 @@ class LogicTest {
 
     @Test fun aTopicBecomesFactsOrRules() {
         fun p(about: Making.About?) = Making.prompt("typed", listOf("প্রশ্ন: ক"), null, setOf(Kind.NOTE), Limits(), true, about)
-        p(null).let { assertTrue("One note for each topic of the source." in it); assertTrue("[[১৭ এপ্রিল ১৯৭১]]" in it) }
-        p(Making.About("মুক্তিযুদ্ধ", false)).let { assertTrue("exam questions about “মুক্তিযুদ্ধ”" in it); assertTrue("Add no fact" in it); assertTrue("[[১৭ এপ্রিল ১৯৭১]]" in it); assertFalse("One note for each topic of the source." in it) }
-        p(Making.About("সুদকষা", true)).let { assertTrue("rules, formulas and quick ways" in it); assertFalse("Add no fact" in it) }
+        val more = "holds up to 4 more lines"
+        p(null).let { assertTrue("Do not only copy the source." in it); assertTrue(more in it); assertTrue("[[১৭ এপ্রিল ১৯৭১]]" in it) }
+        p(Making.About("মুক্তিযুদ্ধ", false)).let { assertTrue("exam questions about “মুক্তিযুদ্ধ”" in it); assertTrue(more in it); assertTrue("[[১৭ এপ্রিল ১৯৭১]]" in it); assertFalse("Do not only copy the source." in it) }
+        p(Making.About("সুদকষা", true)).let { assertTrue("rules, formulas and quick ways" in it); assertFalse(more in it) }
+    }
+
+    @Test fun theNumberOfTheBookIsNoPartOfAQuestion() {
+        fun n(from: String, number: Int?, to: String = from) = assertEquals(to, Reading.withoutNumber(from, number))
+        val q = "কোনটি মৌলিক সংখ্যা?"
+        for (label in listOf("107. ", "১০৭। ", "১০৭) ", "(১০৭) ", "[107] ", "১০৭.", "Q 107: ", "Q.107. ", "প্রশ্ন ১০৭: ", "প্রশ্ন নং ১০৭ঃ ", "Question 107) ", " 107 . ")) { n(label + q, 107, q); n(label + q, null, q); n(label + q, 12, q) }
+        n("107. 5 + 3 = কত?", 107, "5 + 3 = কত?"); n("107. 5 + 3 = কত?", null); n("৭ - ‘ক’ অর্থ কী?", 7, "‘ক’ অর্থ কী?")
+        // Numbers that belong to the question stay.
+        for (t in listOf("১৯৭১ সালে কী হয়?", "২.৫ এর ১০% কত?", "3:4 অনুপাতে কত?", "২ : ৩ অনুপাতে ভাগ করলে কত?", "7 - 3 × 2 = ?", "২৬ মার্চ কী দিবস?", "৩ নং সেক্টরের কমান্ডার কে ছিলেন?", "10% হারে সুদ কত?", "৫টি কলমের দাম কত?", "1) ক সত্য 2) খ সত্য। কোনটি সঠিক?", "২")) for (k in listOf(null, 1, 2, 3, 7, 10)) if (!(t.startsWith("1)") && k == 1)) n(t, k)
+        n("1. কোনটি সঠিক? 1) ক সত্য 2) খ সত্য", 1, "কোনটি সঠিক? 1) ক সত্য 2) খ সত্য")
+        Reading.parse("""{"questions":[{"n":107,"q":"১০৭। কোনটি মৌলিক সংখ্যা?","o":["১","২"]},{"n":"১০৮","q":"১০৮. ২.৫ + ১ = কত?","o":["১","২"]}],"written":[{"n":3,"q":"৩. নদী নিয়ে লিখুন।"}]}""")!!.let { assertEquals(listOf(q, "২.৫ + ১ = কত?", "নদী নিয়ে লিখুন।"), it.questions.map { x -> x.question }) }
+    }
+
+    @Test fun aHintToAnotherPageIsNoAnswer() {
+        for (t in listOf("Answer it page 334", "Answer: see page 334", "Ans. Page 12", "Page 334", "See p. 45", "(P-334)", "Answer on page 5 of this book.", "উত্তর: পৃষ্ঠা ৩৩৪", "উত্তরঃ ৩৩৪ পৃষ্ঠায় দেখুন", "পৃষ্ঠা-৩৩৪ দ্রষ্টব্য", "এর উত্তর ৩৩৪ নং পৃষ্ঠায় দেওয়া আছে", "See question 5", "See above", "উপরে দেখুন", "নিজে করুন", "নিজে চেষ্টা কর।", "Do it yourself", "Answer: try yourself", "অধ্যায় ৫ দেখুন")) assertTrue(t, Reading.elsewhere(t))
+        for (t in listOf(null, "", "ঢাকা", "১৯৭১", "93 pages", "৯৩ পৃষ্ঠা", "দেখা", "see", "নিজে", "p = 5", "Answer: 334", "The book has 93 pages in all and was written by hand.", "সংবিধানের হাতে লেখা কপি ৯৩ পৃষ্ঠার।", "He is reading a book", "Page 334: The river Padma enters Bangladesh.", "The king saw it himself", "x + 5 = 9")) assertFalse(t ?: "null", Reading.elsewhere(t))
+        fun b(from: String, to: String = from, options: Boolean = false) = assertEquals(to, Reading.bare(from, null, options))
+        b("Describe the liberation war. Answer it page 334", "Describe the liberation war."); b("Describe the liberation war Answer it page 334", "Describe the liberation war"); b("মুক্তিযুদ্ধের কারণ লিখুন। (পৃষ্ঠা ৩৩৪)", "মুক্তিযুদ্ধের কারণ লিখুন।"); b("কারণ লিখুন।\nপৃষ্ঠা ৩৩৪", "কারণ লিখুন।"); b("৫। কারণ লিখুন [উত্তর: পৃষ্ঠা ৩৩৪]", "কারণ লিখুন")
+        b("Who wrote the letter on page 12"); b("What is printed on page 12?"); b("মূল সংবিধান কত পৃষ্ঠার?"); b("Choose the right sentence. See page 12", options = true); b("Choose the right sentence. (See page 12)", "Choose the right sentence.", true)
+        Reading.parse("""{"questions":[{"n":1,"q":"কারণ লিখুন।","o":[],"x":"Answer it page 334","written":true},{"n":2,"q":"ফল লিখুন।","o":[],"x":"স্বাধীনতা।","written":true}],"written":[{"q":"কেন?","p":["পৃষ্ঠা ৩৩৪","একটি কারণ"],"x":"উত্তর: পৃষ্ঠা ৩৩৪"}]}""")!!.questions.let { assertEquals(listOf(null, "স্বাধীনতা।", null), it.map { x -> x.explanation }); assertEquals(listOf("একটি কারণ"), it[2].points) }
+    }
+
+    @Test fun whatTheAiKnowsItselfIsMarked() {
+        val r = Reading.parse("""{"notes":[{"h":"মুজিবনগর সরকার","l":["- শপথ [[১৭ এপ্রিল]]"],"plus":["গঠন [[১০ এপ্রিল]]","শপথ [[১৭ এপ্রিল]]","+ স্থান [[মেহেরপুর]]"],"tip":"আগে গঠন, পরে শপথ।","doubt":null},{"h":"উত্তর নেই","l":[],"plus":["ঢাকা"],"tip":"null"}],"words":[{"w":"Candid","m":"অকপট; honest","tip":"candid camera"}],"written":[{"q":"কেন?","p":["ক"],"x":"খ","tip":"গ","new":true}]}""")!!
+        val (a, b) = r.notes; assertEquals(listOf("শপথ [[১৭ এপ্রিল]]", "+ গঠন [[১০ এপ্রিল]]", "+ স্থান [[মেহেরপুর]]"), a.lines); assertEquals("আগে গঠন, পরে শপথ।", a.tip); assertEquals(listOf("+ ঢাকা"), b.lines); assertNull(b.tip); assertEquals("candid camera", r.words[0].tip); assertEquals("গ", r.questions[0].tip)
+        assertEquals("গঠন ১০ এপ্রিল", Notes.plain(a.lines[1])); assertTrue(Notes.added(a.lines[1])); assertFalse(Notes.added(a.lines[0])); assertEquals("গঠন [[১০ এপ্রিল]]", Notes.own(a.lines[1]))
+        fun item(tip: String?, lines: List<String>) = Making.checkPrompt(listOf(Making.Item(1, Kind.NOTE, a.title, lines, null, null, tip)), emptyList())
+        item(a.tip, a.lines).let { assertTrue(it, "- শপথ ১৭ এপ্রিল\n+1 গঠন ১০ এপ্রিল\n+2 স্থান মেহেরপুর\nTip: আগে গঠন, পরে শপথ।" in it && "\"drop\":[]" in it) }; assertFalse("drop" in item(null, a.lines.take(1)))
+        assertEquals(setOf(2, 0), Making.parseChecks("""{"checks":[{"id":1,"ok":true,"problem":"null","drop":["+2","tip"]}]}""").getValue(1).let { assertNull(it.problem); it.drop })
+        assertEquals(listOf(a.lines[0], a.lines[1]) to listOf(a.lines[2]), Making.without(a.lines, setOf(2, 0))); assertEquals(a.lines to emptyList<String>(), Making.without(a.lines, emptySet()))
     }
 
     @Test fun writtenQuestionsAreRepeatsOnlyWhenTheirEndAgreesToo() {
@@ -306,7 +337,10 @@ class LogicTest {
         assertEquals(8, Written.together(List(12) { q("short") }).size); assertEquals(2, Written.together(List(5) { q("long") }).size); assertEquals(listOf("translate", "translate", "sum", "short"), Written.together(listOf(q("translate"), q("translate"), q("sum"), q(null), q("sum"))).map { it.form ?: "short" })
         assertEquals(5, Written.marks(q(null))); assertEquals(12, Written.minutes(q("long", 10))); assertEquals(2, Written.minutes(q("short", 1))); assertEquals(25, Written.minutes(q("long")))
         assertTrue(Written.known(60)); assertTrue(Written.known(1)); assertFalse(Written.known(59)); assertFalse(Written.known(null)); assertFalse(Written.known(0))
-        Written.prompt(listOf(q("long", 20), q("sum"))).let { assertTrue(it, "1. [long, 20 marks] q" in it && "2. [sum] q" in it) }
+        Written.prompt(listOf(q("long", 20), q("sum"))).let { assertTrue(it, "1. [long, 20 marks] q" in it && "2. [sum] q" in it); assertFalse("wrong" in it) }
+        // What the source prints is the base. An answer the person does not like is shown to the AI.
+        val given = q("short").copy(explanation = "ছাপা উত্তর", source = "printed", options = listOf("একটি তথ্য")); assertEquals("ছাপা উত্তর\nএকটি তথ্য", Written.printed(given)); assertTrue("Printed answer: ছাপা উত্তর\nএকটি তথ্য" in Written.prompt(listOf(given))); assertTrue("\"wrong\":null" in Written.prompt(listOf(given)))
+        val old = q("short").copy(id = 4, explanation = "আগের উত্তর", source = "ai", old = "ছাপা উত্তর"); Written.prompt(listOf(old), setOf(4L)).let { assertTrue("Printed answer: ছাপা উত্তর" in it && "wants a better one, easier to understand and to remember: আগের উত্তর" in it) }; assertFalse("wants a better one" in Written.prompt(listOf(old)))
         Written.parse("""{"answers":[{"id":1,"p":["এক"," "],"x":"উত্তর"},{"id":2,"p":[],"x":["১) ধাপ","২) ফল"]},{"id":3,"p":["x"],"x":""}]}""").let { assertEquals(setOf(1, 2), it.keys); assertEquals(listOf("এক"), it[1]!!.points); assertEquals("১) ধাপ\n২) ফল", it[2]!!.text) }
         Reading.parse("""{"questions":[{"n":3,"q":"অনুবাদ করুন: The sun rises.","o":[],"key":null,"x":null,"written":true,"form":"translate","m":"১০"},{"n":4,"q":"রচনা লিখুন","o":[],"written":true,"form":"poem","m":0}]}""")!!.questions.let { assertEquals("translate", it[0].form); assertEquals(10, it[0].marks); assertNull(it[1].form); assertNull(it[1].marks) }
         assertTrue("\"form\": \"sum\"" in Reading.imagePrompt()); assertFalse("\"form\"" in Reading.imagePrompt(setOf(Kind.MCQ))); assertTrue("each part is a question of its own" in Reading.typedPrompt(listOf("x"), null, setOf(Kind.WRITTEN)))

@@ -21,7 +21,7 @@ export async function subject(go, code) {
 }
 
 /** A note as it is read: the words that are asked in learning stand out. */
-const leaf = n => h('article.leaf', { onclick: () => location.hash = 'q/' + n.id }, h('h3', n.text), n.options.map(l => h('p', pieces(l).map(([t, key]) => key ? h('b', t) : t))));
+const leaf = n => h('article.leaf', { onclick: () => location.hash = 'q/' + n.id }, h('h3', n.text), n.options.map(l => h('p', pieces(l).map(([t, key]) => key ? h('b', t) : t))), n.tip && h('p.small.soft', 'How to remember it: ', n.tip));
 
 export async function topic(go, code, name = '') {
   const want = { subject: code, topic: name, order: 'asked' }, [t, first, job] = await Promise.all([api('topic', { subject: code, topic: name }), api('list', want), api('status'), readyApp()]), redo = () => go(true);

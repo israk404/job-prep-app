@@ -30,7 +30,7 @@ fun dayOffset(now: java.time.Instant = java.time.Instant.now()): Long = java.tim
 enum class Part { BOTH, QUESTIONS, PROGRESS }
 
 object Schema {
-    const val VERSION = 5
+    const val VERSION = 6
     private const val TODO = "CREATE TABLE todo(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, file_id INTEGER NOT NULL, no INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, problem TEXT, created INTEGER NOT NULL)"
     private const val TODO_PAGE = "CREATE UNIQUE INDEX todo_page ON todo(file_id, no)"
 
@@ -54,9 +54,9 @@ object Schema {
         "CREATE INDEX page_batch ON page(batch_id)",
         "CREATE INDEX page_file ON page(file_id, no)",
         // review: 0 waiting, 1 approved, 2 rejected. changes: 1 when the right answer can change with time, null when nobody has judged it. fresh: when the answer was last confirmed. mine: 1 when the person chose the subject. made: 1 when an AI made it from a text
-        // form, marks: only for written questions: short, sum, translate or long, and the printed marks
+        // form, marks: only for written questions: short, sum, translate or long, and the printed marks. tip: one line that helps to remember it
         // kind: mcq; written: options are the key points, explanation the model answer; note: options are its lines, with [[hidden]] words; word: options are meaning, same, opposite, example
-        "CREATE TABLE question(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, options TEXT NOT NULL, answer INTEGER, printed TEXT, status TEXT NOT NULL, note TEXT, explanation TEXT, source TEXT, old_explanation TEXT, subject TEXT, topic TEXT, picture INTEGER NOT NULL DEFAULT 0, doubt TEXT, checked INTEGER NOT NULL DEFAULT 0, similar_to INTEGER, page_id INTEGER, created INTEGER NOT NULL, review INTEGER NOT NULL DEFAULT 0, reviewed INTEGER, place TEXT, reread INTEGER NOT NULL DEFAULT 0, more TEXT, changes INTEGER, fresh INTEGER, mine INTEGER NOT NULL DEFAULT 0, made INTEGER NOT NULL DEFAULT 0, form TEXT, marks INTEGER)",
+        "CREATE TABLE question(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, options TEXT NOT NULL, answer INTEGER, printed TEXT, status TEXT NOT NULL, note TEXT, explanation TEXT, source TEXT, old_explanation TEXT, subject TEXT, topic TEXT, picture INTEGER NOT NULL DEFAULT 0, doubt TEXT, checked INTEGER NOT NULL DEFAULT 0, similar_to INTEGER, page_id INTEGER, created INTEGER NOT NULL, review INTEGER NOT NULL DEFAULT 0, reviewed INTEGER, place TEXT, reread INTEGER NOT NULL DEFAULT 0, more TEXT, changes INTEGER, fresh INTEGER, mine INTEGER NOT NULL DEFAULT 0, made INTEGER NOT NULL DEFAULT 0, form TEXT, marks INTEGER, tip TEXT)",
         "CREATE INDEX question_subject ON question(subject, topic)",
         "CREATE INDEX question_checked ON question(checked)",
         "CREATE INDEX question_review ON question(review)",
@@ -95,6 +95,7 @@ object Schema {
                 if (questions < 3) three(db, me == 0, offset)
                 if (questions < 4) FOUR.forEach { db.run(it) }
                 if (questions < 5) FIVE.forEach { db.run(it) }
+                if (questions < 6) db.run("ALTER TABLE question ADD COLUMN tip TEXT")
             }
             db.run("PRAGMA main.user_version = $VERSION"); db.run("PRAGMA me.user_version = $VERSION")
         }

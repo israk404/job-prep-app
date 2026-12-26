@@ -61,9 +61,9 @@ export async function take(files) {
 // ---- what shall it become? ----
 
 const SAYS = {
-  mcq: s => s === 'text' ? 'MCQ: questions in the text are copied. If there are none, the AI makes some.' : 'MCQ: questions are copied exactly as printed.',
-  written: () => 'Written: questions without options. The AI writes the points and a model answer.',
-  note: () => 'Note: short lines with the key words hidden, made only from what is there.',
+  mcq: s => s === 'text' ? 'MCQ: questions with options are copied. From any other text the AI makes some.' : 'MCQ: questions are copied exactly as printed.',
+  written: () => 'Written: questions without options. The AI writes an easy, full answer.',
+  note: () => 'Note: easy lines with the key words hidden. The AI adds what exams often ask with it.',
   word: () => 'Words: one card for each, with meaning, synonyms, opposite and an example.'
 };
 /** What the person chose last, for each source, until the app is closed. */
@@ -180,7 +180,7 @@ async function original(p) {
 // ---- a text ----
 
 function textPage() {
-  const text = grow(h('textarea.own', { rows: 5, placeholder: 'A good line, a paragraph, a list of words, or questions with options', 'aria-label': 'Your text' })); text.value = written;
+  const text = grow(h('textarea.own', { rows: 5, placeholder: 'A good line, a paragraph, a list of words, or only a question: the AI answers it', 'aria-label': 'Your text' })); text.value = written;
   const letters = () => text.value.trim().length;
   const form = wishForm({
     source: 'text', key: 'text', ready: () => letters() > 1, size: () => ({ pages: letters() > 1 ? 1 : 0, questions: Math.max(3, letters() / 250), images: 0, letters: letters() }),

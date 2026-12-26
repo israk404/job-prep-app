@@ -8,8 +8,9 @@ const ALL = [
     ['Work in the background', 'Press Start and close the app. A notice tells you when it is ready.', 'add'],
     ['Exam, year and question numbers', 'You choose them, so nothing is guessed. Only the numbers you want are taken.', 'add'],
     ['Tell the AI', 'For example: only 1 to 100, skip the other year.', 'add'],
-    ['Questions from any text', 'Printed questions are copied. If there are none, the AI makes some.', 'add/text'],
-    ['Notes with hidden key words', 'Made only from what is in your text or photo.', 'add/text'],
+    ['Questions from any text', 'Questions with options are copied. From any other text the AI makes some.', 'add/text'],
+    ['Notes with hidden key words', 'Easy lines from your text or photo. The AI adds what exams often ask with it, and a way to remember it.', 'add/text'],
+    ['Only a question', 'Write one, choose Note or Written, and the AI answers it.', 'add/text'],
     ['Words', 'Paste twenty words and get twenty cards.', 'add/text'],
     ['Big PDFs in parts', 'Choose the pages and go on another day. Finished pages are remembered.', 'add'],
     ['Repeats are noticed', 'Pages you already have are not read, so they cost nothing.', 'add/left'],
@@ -21,6 +22,7 @@ const ALL = [
     ['Ready to approve', 'All of them with one tap, where the answer is confirmed and nothing looks wrong.', 'review/ready'],
     ['Hide the words you want to be asked', 'In a note, tap a word to hide it or show it.', 'review/note'],
     ['Let the AI look again', 'For one question or for many: Select, then Ask the AI.', 'review'],
+    ['Let the AI write it better', 'Under every note, word and written answer, when it does not help you enough.', 'review'],
     ['Answers that change with time', 'Office holders, records and the like come back for a look.', 'review/old'],
     ['Name an exam', 'When no page showed its name and year.', 'names']]],
   ['Learn', [
@@ -33,7 +35,7 @@ const ALL = [
     ['Last seven days', 'Read through it, with or without the answers.', 'week'],
     ['Extra practice', 'More than today’s goal.', 'learn/more']]],
   ['Written exam', [
-    ['Model answers', 'Add a written paper. The AI writes the points of a full answer and a model text, and a second AI checks them.', 'written'],
+    ['Model answers', 'Add a written paper or one question. The AI writes an easy, full answer with its key points, and a second AI checks it.', 'written'],
     ['Practise one', 'Write on paper while the clock runs, then tick the points you had.', 'written'],
     ['A whole paper', 'A past paper or a mixed one, with time and marks.', 'paper'],
     ['Let ChatGPT mark it', 'It gets the question and the points. You send it a photo of your handwriting.', 'written'],
