@@ -35,7 +35,8 @@ function part(source, [x0, y0, x1, y1], width) {
 const jpeg = (c, q = .85) => new Promise(ok => c.toBlob(ok, 'image/jpeg', q));
 
 function grey(source) {
-  const w = Math.min(1200, source.width), c = part(source, [0, 0, 1, 1], w), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  // The app looks at about 2.5 million points, whatever the shape of the picture.
+  const w = Math.min(source.width, Math.sqrt(2.5e6 * source.width / source.height)), c = part(source, [0, 0, 1, 1], w), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
   const out = new Uint8Array(c.width * c.height);
   let dark = 0;
   for (let i = 0, j = 0; j < out.length; i += 4, j++) { out[j] = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8; if (out[j] < 128) dark++; }
@@ -49,11 +50,22 @@ async function readLines(c, image) {
   return { text: r.text, lines };
 }
 
-/** Cuts one picture into pages and columns, reads it offline, and stores it. */
-async function storePicture(source, g, ids) {
-  const cuts = await api('cut', { w: g.w, h: g.h, gray: await base64(new Blob([g.bytes])) });
-  for (let p = 0; p < cuts.length; p++) {
-    const columns = cuts[p].columns.map(b => part(source, b)), read = await Promise.all(columns.map(readLines));
+/** Turns a tilted photo, so that its lines run level. */
+function level(source, degrees) {
+  const r = -degrees * Math.PI / 180, cos = Math.abs(Math.cos(r)), sin = Math.abs(Math.sin(r)), out = canvas(source.width * cos + source.height * sin, source.width * sin + source.height * cos), g = out.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, out.width, out.height); g.imageSmoothingQuality = 'high';
+  g.translate(out.width / 2, out.height / 2); g.rotate(r); g.drawImage(source, -source.width / 2, -source.height / 2);
+  source.width = 0;   // frees its memory
+  return out;
+}
+
+/** Turns one picture straight, cuts it into pages and columns, reads it offline, and stores it. */
+async function storePicture(source, g, { together, ...ids }) {
+  const look = async (g, straight) => api('cut', { w: g.w, h: g.h, gray: await base64(new Blob([g.bytes])), together, straight });
+  let cuts = await look(g);
+  if (cuts.lean) { source = level(source, cuts.lean); cuts = await look(grey(source), true); }
+  for (let p = 0; p < cuts.pages.length; p++) {
+    const columns = cuts.pages[p].map(b => part(source, b)), read = await Promise.all(columns.map(readLines));
     await api('page', { ...ids, part: p, mode: 'image', whole: true, text: read.map(r => r.text).join('\n'), lines: read.flatMap(r => r.lines), images: await Promise.all(columns.map(async c => base64(await jpeg(c)))) });
   }
 }
@@ -77,7 +89,7 @@ export function closePaper() { paper.doc?.close(); paper = { file: null, doc: nu
 
 /** Gets one page ready: t is what the app gave out with todoNext. */
 export async function prepareOne(t) {
-  const ids = { todo: t.id, batch: t.batch, file: t.file, no: t.no };
+  const ids = { todo: t.id, batch: t.batch, file: t.file, no: t.no, together: t.together };
   if (t.kind === 'pdf') {
     if (paper.file !== t.file) { closePaper(); paper = { file: t.file, doc: await openPdf(new Uint8Array(await (await stored(t.source)).arrayBuffer())) }; }
     return storePdfPage(paper.doc, t.no, ids);

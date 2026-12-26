@@ -75,17 +75,19 @@ class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> In
     /**
      * Sends one request and records what it cost. Waits and tries again when the service is busy.
      * [single]: the person waits for this single answer, so pausing the import does not stop it. [from]: the list of models to go by.
+     * [care]: how long the AI thinks before it writes. 0 for copying and sorting, 1 for solving, 2 for a closer look at a few questions.
      */
-    fun ask(model: Model, purpose: String, prompt: String, images: List<ByteArray> = emptyList(), fine: Boolean = true, single: Boolean = false, from: AiData = data): String {
+    fun ask(model: Model, purpose: String, prompt: String, images: List<ByteArray> = emptyList(), fine: Boolean = true, single: Boolean = false, from: AiData = data, care: Int = 0): String {
         val key = keys.get(model.provider)?.trim()?.ifEmpty { null } ?: throw AiTrouble(Trouble.NO_KEY, "No key for ${model.provider}.")
         val price = from.price(model)
-        val likely = price.cost(prompt.length / 2L + images.size * 1200L, 3000)
+        val likely = price.cost(prompt.length / 2L + images.size * 1200L, 3000L + 3000L * care)
         if (likely > 0 && !Budget.allowed(spentThisMonth(), likely, monthlyLimit()))
             throw AiTrouble(Trouble.BUDGET, "This month's limit of $${"%.2f".format(monthlyLimit())} is reached.")
         val google = company(model.provider).google
         val base = address(model.provider)
         val url = if (google) base + model.name + ":generateContent" else base
-        val body = extended(if (google) googleBody(prompt, images, fine) else openBody(model, prompt, images), from.fields(model)).toString()
+        fun body(think: JsonObject?) = extended((if (google) googleBody(prompt, images, fine) else openBody(model, prompt, images)).let { if (think == null) it else extended(it, think) }, from.fields(model)).toString()
+        var think = thinking(model, care); var body = body(think)
         var wait = 5000L
         val tries = if (single) 2 else 4
         for (attempt in 1..tries) {
@@ -93,6 +95,8 @@ class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> In
             val (code, answer) = try { post(url, body, if (google) "x-goog-api-key" to key else "Authorization" to "Bearer $key") } catch (e: IOException) { 0 to (e.message ?: "") }
             if (code == 200) return read(model, purpose, answer, price)
             val message = errorText(answer)
+            // A model that does not know this setting is asked without it from now on.
+            if (code == 400 && think != null && Regex("think|reason", RegexOption.IGNORE_CASE).containsMatchIn(message)) { thoughtless += model.base; think = null; body = body(null); continue }
             when {
                 code == 429 && Regex("per ?day", RegexOption.IGNORE_CASE).containsMatchIn(answer) -> throw AiTrouble(Trouble.DAILY_LIMIT, "The free limit for ${model.name} is used up for today.")
                 code == 401 || code == 403 || (code == 400 && answer.contains("API key", true)) -> throw AiTrouble(Trouble.BAD_KEY, "${model.provider} refused the key: $message")
@@ -107,6 +111,21 @@ class Ai(private val db: Db, private val keys: KeyBox, private val now: () -> In
             wait *= 3
         }
         throw AiTrouble(Trouble.BUSY, "${model.name} did not answer.")
+    }
+
+    private val thoughtless = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /** The small Gemini models answer at once unless they are told to think first, and then many answers are guessed. The others think by themselves. */
+    private fun thinking(m: Model, care: Int): JsonObject? {
+        val version = Regex("gemini-(\\d+)").find(m.base)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        if (care == 0 || version < 3 || m.base in thoughtless || !(care > 1 || "lite" in m.base)) return null
+        // With a free key thinking costs nothing.
+        val level = if (care > 1) "high" else if (free(m)) "medium" else "low"
+        return when {
+            company(m.provider).google -> buildJsonObject { putJsonObject("generation_config") { putJsonObject("thinking_config") { put("thinking_level", level.uppercase()) } } }
+            m.provider == "openrouter" -> buildJsonObject { putJsonObject("reasoning") { put("effort", level) }; put("max_tokens", 32000) }
+            else -> null
+        }
     }
 
     private fun keepPace(provider: String, single: Boolean) {

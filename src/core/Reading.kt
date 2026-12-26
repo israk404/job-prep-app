@@ -42,7 +42,7 @@ data class Limits(val exam: ExamHeading? = null, val low: Int? = null, val high:
 object Reading {
     const val LETTERS = "কখগঘঙচছজ"
 
-    private const val FROM_IMAGES = "These images are pieces of one page from a Bangladeshi job-exam source, in reading order: left column first. Neighbouring pieces overlap a little, so ignore cut-off words at an edge and never list a question twice.\n"
+    private const val FROM_IMAGES = "These images are pieces of one page from a Bangladeshi job-exam source, in reading order: left column first. Neighbouring pieces overlap a little, so ignore cut-off words at an edge and never list a question twice. Where a piece itself has two columns, read the left one to its end first.\n"
     private const val FROM_TEXT = "These images show neighbouring pages of a Bangladeshi job-exam PDF, and their exact text is given at the end. Take every letter from the text, and use the images to see which options belong to which question and in what order. Options without letters go left to right, then down.\n"
 
     private const val FROM_TYPED = "The text at the end holds questions from a Bangladeshi job-exam source. Take every letter from it.\n"
@@ -51,6 +51,7 @@ object Reading {
 Copy every question exactly as printed. Do not correct spelling, do not translate, do not solve, and never fill in anything that is missing.
 A narrow strip or a separate list may pair question numbers with the correct option letter, or with the word Note. Use it for "key". Use "Note" too when the source says the question was cancelled or has no correct option. If no answer is printed, "key" is null.
 If a question number is hidden, work it out from the order.
+A multiple-choice question has two to five options, below it, beside it, or at the start of the next piece. They may stand in one line, or in two columns under the question. Look for all of them before you leave one out.
 Write fractions as 2/3 and powers as x². Keep Bangla digits as Bangla digits.
 "x" is the printed explanation. Copy it if it is 60 words or fewer; if it is longer, give its key facts in at most 50 words, using only what is printed. Use null if there is none.
 "pic" is true only if the question cannot be answered without a drawing, chart or picture.
@@ -95,13 +96,13 @@ Write fractions as 2/3 and powers as x². Keep Bangla digits as Bangla digits.
     internal fun source(pages: List<String>, next: String?) = "\n\n" + pages.joinToString("\n\n") { "=== PAGE ===\n$it" } +
         (next?.let { "\n\n=== START OF THE NEXT PAGE, only to finish the last question; list nothing that begins here ===\n$it" } ?: "")
 
-    /** Asks another AI to copy only the doubtful questions again, without showing it the first reading in full. */
-    fun againPrompt(items: List<Pair<Int, ReadQuestion>>): String = """
+    /** Asks another AI to copy only the doubtful questions again, without showing it the first reading in full. [lacking]: tells of which one the options were not found. */
+    fun againPrompt(items: List<Pair<Int, ReadQuestion>>, lacking: (ReadQuestion) -> Boolean = { false }): String = """
 These images are pieces of one page from a Bangladeshi job-exam source.
 Copy only the questions listed below, letter by letter, exactly as printed. Look closely at similar letters and joined letters. Do not correct spelling, even if a word looks wrong. Do not solve.
 Return only JSON: {"questions":[{"n":1,"q":"","o":["","","",""]}]}
 Use the number before the colon as "n". What follows it only shows which question is meant:
-""".trim() + "\n" + items.joinToString("\n") { (n, q) -> "$n: " + (q.number?.let { "the question with printed number $it" } ?: (q.question.split(Regex("\\s+")).take(3).joinToString(" ") + "…")) }
+""".trim() + "\n" + items.joinToString("\n") { (n, q) -> "$n: " + (q.number?.let { "the question with printed number $it" } ?: (q.question.split(Regex("\\s+")).take(3).joinToString(" ") + "…")) + if (lacking(q)) ". Some of its options were missed: look below it, beside it and at the start of the next piece" else "" }
 
     /** Asks for a fresh reading of single questions, each cut out as its own picture. */
     fun cropPrompt(count: Int): String = """

@@ -179,6 +179,14 @@ class StudyTest {
         assertEquals("right, but only guessed: it is learned", 3, (10..12).count { store.db.count("SELECT COUNT(*) FROM card WHERE question_id = ${items[it].shown.question.id}") == 1 }); assertEquals("right and sure: it stays new", 0, (0..9).count { store.db.count("SELECT COUNT(*) FROM card WHERE question_id = ${items[it].shown.question.id}") == 1 })
     }
 
+    @Test fun aQuestionWithoutOptionsIsShownDownToTheNext() {
+        val a = listOf(Spot(0, .10, .13, .1, .6)); val b = listOf(Spot(0, .30, .40)); val c = listOf(Spot(0, .90, .93)); val d = listOf(Spot(1, .15, .30)); val all = listOf(a, b, c, d)
+        assertEquals(listOf(Spot(0, .10, .30)), Place.reaching(a, all))
+        // At the foot of a column the options may stand at the top of the next one.
+        assertEquals(listOf(Spot(0, .90, 1.0), Spot(1, .0, .15)), Place.reaching(c, all))
+        assertEquals(listOf(Spot(1, .15, .55)), Place.reaching(d, all)); assertEquals(emptyList<Spot>(), Place.reaching(emptyList(), all))
+    }
+
     @Test fun questionsAreFoundOnTheirPage() {
         fun l(i: Int, y: Double, t: String) = Line(i, 0.05, y, 0.95, y + 0.03, t)
         val lines = listOf(l(0, .10, "১২. দেশের রাজধানীর নাম লেখা আছে কোথায়?"), l(0, .14, "ক) প্রথম পাতায় খ) শেষ পাতায়"), l(0, .18, "ব্যাখ্যা: বইয়ের ভূমিকায় এ নিয়ে বিস্তারিত আলোচনা আছে।"),

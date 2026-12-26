@@ -58,7 +58,7 @@ class Planner(private val store: Store, private val ai: Ai) {
             // A photo was chosen on purpose, so it is always read. In a PDF there are blank pages.
             kind == "pdf" && empty(p) -> "wait"
             // Notes and words may well be wanted from a page whose questions are known.
-            b.making -> "queue"
+            b.making || store.wantsAgain(p.file) -> "queue"
             match(p).verdict != PageMatch.NEW -> "wait"
             else -> "queue"
         }

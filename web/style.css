@@ -261,8 +261,12 @@ dialog { border: 0; border-radius: 18px; padding: 20px; width: min(92vw, 460px);
 dialog::backdrop { background: rgb(20 10 18 / .55); }
 dialog.photo { width: 100vw; height: 100dvh; max-width: none; max-height: none; border-radius: 0; padding: 0; background: #111; overflow: auto; }
 dialog.photo[open] { display: grid; grid-template-rows: 1fr auto; overflow: hidden; }
-.roll { overflow: auto; min-height: 0; } .columns { display: flex; align-items: flex-start; gap: 2px; cursor: zoom-in; } .columns.big { width: 220%; cursor: zoom-out; } .columns img { flex: 1; min-width: 0; display: block; }
-.photobar { display: flex; justify-content: center; gap: 12px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); } .photobar button { min-width: 64px; } .photobar button:not(.main) { font-size: 24px; }
+.slides { display: flex; min-height: 0; overflow: auto hidden; scroll-snap-type: x mandatory; overscroll-behavior: contain; scrollbar-width: none; } .slides::-webkit-scrollbar, .slide::-webkit-scrollbar { display: none; }
+.slide { flex: 0 0 100%; display: flex; overflow: auto; scroll-snap-align: center; scroll-snap-stop: always; touch-action: pan-x pan-y; scrollbar-width: none; cursor: zoom-in; } .slide.big { cursor: zoom-out; }
+.sheet { flex: none; width: 100%; margin: auto; } .sheet > img, .sheet > canvas { display: block; width: 100%; height: auto; } .sheet .wait { color: #ddd; text-align: center; }
+.columns { display: flex; align-items: flex-start; gap: 2px; } .columns img { flex: 1 1 0; min-width: 0; display: block; }
+.photobar { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 10px; padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); color: #f3edf1; } .photobar button { min-width: 48px; padding-inline: 14px; } .photobar button:not(.main) { background: rgb(255 255 255 / .14); border-color: transparent; color: #fff; } .photobar button:disabled { opacity: .35; }
+.photobar .steps { gap: 2px; margin: 0 auto 0 0; } .photobar .steps button { font-size: 24px; } .photobar .steps .num { min-width: 66px; text-align: center; } .photobar .tick { order: -1; flex-basis: 100%; justify-content: center; margin: 0; color: inherit; font-size: 16px; }
 dialog.page { width: 100vw; height: 100dvh; max-width: none; max-height: none; border-radius: 0; padding: 8px var(--gap) 0; background: var(--ground); overflow: auto; }
 dialog.page > * { max-width: 608px; margin-inline: auto; } dialog.page h2 { margin: 0; } dialog.page .decide { bottom: 0; padding-bottom: calc(12px + env(safe-area-inset-bottom)); } dialog.page .pager { display: none; }
 dialog #toast { bottom: calc(136px + env(safe-area-inset-bottom)); }
@@ -294,7 +298,7 @@ body:has(.decide.wrap) #toast { bottom: calc(178px + env(safe-area-inset-bottom)
 .numbers { display: flex; align-items: center; gap: 10px; margin-top: 16px; } .numbers > :first-child { flex: 1; } .numbers input { width: 76px; text-align: center; }
 textarea.tell { min-height: 48px; resize: none; overflow: hidden; } textarea.own { min-height: 150px; }
 .strip { display: flex; gap: 10px; overflow-x: auto; margin: 0 calc(var(--gap) * -1) 4px; padding: 2px var(--gap) 8px; }
-.strip > div { position: relative; flex: none; } .strip img { height: 104px; min-width: 60px; max-width: 130px; object-fit: cover; border-radius: 8px; border: 1px solid var(--rule); display: block; background: #fff; }
+.strip > div { position: relative; flex: none; } .strip img { cursor: zoom-in; height: 104px; min-width: 60px; max-width: 130px; object-fit: cover; border-radius: 8px; border: 1px solid var(--rule); display: block; background: #fff; }
 .strip div > button { position: absolute; top: 3px; right: 3px; width: 32px; min-height: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; background: rgb(35 28 38 / .72); color: #fff; font-size: 14px; }
 .strip .add { flex: none; position: relative; overflow: hidden; display: grid; place-items: center; width: 74px; height: 104px; margin: 0; border: 1.5px dashed var(--accent); border-radius: 8px; color: var(--accent); font-size: 28px; cursor: pointer; }
 .omitted { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; } .omitted > div { min-width: 0; } .omitted p { margin: 2px 0 0; } .omitted button { flex: none; padding: 8px 12px; min-height: 44px; font-size: 14px; }

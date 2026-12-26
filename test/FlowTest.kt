@@ -16,6 +16,10 @@ class FlowTest {
     private lateinit var server: HttpServer
     private lateinit var dir: File
     private val asked = mutableListOf<Pair<String, String>>()
+    /** The request bodies, without pictures. */
+    private val bodies = mutableListOf<JsonObject>()
+    /** What a request is refused with, or null. */
+    private var refuse: (JsonObject) -> String? = { null }
     /** model name and prompt in, reply text out; null means "daily limit used up". */
     private var reply: (String, String) -> String? = { _, _ -> "{}" }
     /** What each pretend company says it offers. */
@@ -38,7 +42,8 @@ class FlowTest {
             val google = x.requestURI.path.startsWith("/google/")
             val model = if (google) x.requestURI.path.substringAfterLast('/').substringBefore(':') else body["model"]!!.jsonPrimitive.content
             val prompt = if (google) body["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray.last().jsonObject["text"]!!.jsonPrimitive.content else body["messages"]!!.jsonArray[0].jsonObject["content"]!!.jsonArray.last().jsonObject["text"]!!.jsonPrimitive.content
-            synchronized(asked) { asked += model to prompt }
+            synchronized(asked) { asked += model to prompt; bodies += body }
+            refuse(body)?.let { why -> val b = """{"error":{"code":400,"message":"$why"}}""".toByteArray(); x.sendResponseHeaders(400, b.size.toLong()); x.responseBody.use { it.write(b) }; return@createContext }
             val r = reply(model, prompt)
             if (r == GONE) { x.close(); return@createContext }
             val out = if (r == null) """{"error":{"code":429,"message":"Quota exceeded","details":[{"quotaId":"GenerateRequestsPerDayPerProject"}]}}""" else if (google)
@@ -84,9 +89,10 @@ class FlowTest {
     private fun Api.approveAll(): Int { val ids = ask("queue").at("ids").jsonArray.map { it.s() }; ids.forEach { id -> val q = ask("cards", """{"ids":[$id]}""").at("0"); ask("approve", if (q.at("answer") is JsonNull) """{"id":$id,"answer":0}""" else """{"id":$id}""") }; return ids.size }
     private fun Api.run() { ask("start"); job.join() }
 
+    private val CLOSER = "These multiple-choice questions"
     private val right = mapOf(river.q to "ক", sum.q to "গ", color.q to "খ")
     private fun normal(m: String, p: String, pages: String): String = when {
-        p.startsWith("Answer these") -> solve(p, right)
+        p.startsWith("Answer these") || p.startsWith(CLOSER) -> solve(p, right)
         p.startsWith("Each item") -> """{"checks":[{"id":1,"ok":true,"problem":null,"better":null}]}"""
         else -> pages
     }
@@ -144,7 +150,7 @@ class FlowTest {
         val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
         reply = { m, p -> normal(m, p, page(listOf(sum.copy(key = "ক")), "Test Officer Exam")) }
         a.importPage(listOf(sum)); a.readAll()
-        assertEquals(3, asked.count { it.second.startsWith("Answer these") })
+        assertEquals(2, asked.count { it.second.startsWith("Answer these") }); assertTrue(asked.single { it.second.startsWith(CLOSER) }.second.contains("Answers given: ক, গ\n"))
         val queue = a.ask("queue", """{"filter":"look"}"""); assertEquals("1", queue.at("counts", "look").s()); assertEquals("1", queue.at("held", "differ").s())
         val id = queue.at("ids", "0").s(); val item = a.ask("cards", """{"ids":[$id]}""").at("0")
         assertEquals("The source says ক, but the AI check says গ.", item.at("note").s()); assertEquals(3, item.at("votes").jsonArray.size)
@@ -152,6 +158,75 @@ class FlowTest {
         assertEquals("0", done.at("left").s()); a.ask("question", """{"id":$id}""").let { assertEquals("2", it.at("answer").s()); assertEquals("VERIFIED", it.at("status").s()) }
         // Undo brings it back to the desk just as it was.
         a.ask("undo", """{"token":${done.at("undo").s()}}"""); a.ask("question", """{"id":$id}""").let { assertEquals("0", it.at("answer").s()); assertEquals("NEEDS_REVIEW", it.at("status").s()); assertEquals("0", it.at("review").s()) }
+    }
+
+    @Test fun aWeakAnswerIsSettledByTheBetterAi() {
+        val a = phone(); a.ask("setKey", """{"provider":"gemini","key":"k"}""")
+        // The quick AI is wrong about two of three printed answers. The better one confirms the first and doubts the second.
+        val printed = listOf(river, sum.copy(key = "ঘ"), color.copy(key = "খ"))
+        reply = { m, p -> if (p.startsWith("Answer these")) solve(p, if ("lite" in m) mapOf(river.q to "খ", sum.q to "গ", color.q to "খ") else mapOf(river.q to "ক", sum.q to "গ", color.q to "খ")) else normal(m, p, page(printed, "Test Officer Exam")) }
+        a.importPage(printed); a.readAll()
+        fun q(x: Q) = a.store.questions("WHERE q.text = ?", x.q).single()
+        assertEquals(Status.VERIFIED, q(river).status); assertEquals(0, q(river).answer); assertEquals("One AI said খ. A closer check confirmed the printed answer.", q(river).note)
+        assertEquals(Status.NEEDS_REVIEW, q(sum).status); assertEquals(3, q(sum).answer); assertEquals(Status.VERIFIED, q(color).status)
+        // The better AI was asked only about those two, and nobody a third time.
+        val second = asked.filter { it.second.startsWith("Answer these") }[1]; assertFalse("lite" in second.first); assertFalse(second.second.contains(color.q)); assertEquals(0, asked.count { it.second.startsWith(CLOSER) })
+        // The quick AI thinks before it solves, but not while it copies.
+        fun thinks(b: JsonObject) = (b["generation_config"] as? JsonObject)?.get("thinking_config")?.at("thinking_level")?.s()
+        assertEquals(listOf(null, "MEDIUM"), asked.zip(bodies).filter { "lite" in it.first.first }.take(2).map { thinks(it.second) }); assertTrue(asked[1].second.startsWith("Answer these")); assertNull(thinks(bodies[asked.indexOf(second)]))
+    }
+
+    @Test fun theSameAiLooksAgainWhenNoOtherCanBeAsked() {
+        val a = phone(); a.ask("setKey", """{"provider":"gemini","key":"k"}""")
+        // The better AI has no free requests left today, and the quick one does not know the setting for thinking.
+        refuse = { b -> if ((b["generation_config"] as? JsonObject)?.containsKey("thinking_config") == true) "Thinking level is not supported" else null }
+        reply = { m, p -> if ("lite" !in m) null else if (p.startsWith("Answer these")) solve(p, mapOf(river.q to "ঘ", sum.q to "ক")) else if (p.startsWith(CLOSER)) solve(p, mapOf(river.q to "ক", sum.q to "ক")) else normal(m, p, page(listOf(river, sum), "Test Officer Exam")) }
+        a.importPage(listOf(river, sum)); a.readAll()
+        fun q(x: Q) = a.store.questions("WHERE q.text = ?", x.q).single()
+        assertEquals(Status.VERIFIED, q(river).status); assertEquals(Status.NEEDS_REVIEW, q(sum).status); assertEquals(2, q(sum).answer)
+        val closer = asked.last { it.second.startsWith(CLOSER) }.second; assertTrue(closer.contains("Answers given: ক, ঘ\n") && closer.contains("Answers given: ক, গ\n"))
+        // Refused once, and never tried with this setting again.
+        assertEquals(1, bodies.count { refuse(it) != null })
+        // A single check follows the same rule: a slow second thought counts more than the quick first one.
+        a.approveAll(); val v = a.job.verify(q(river).id); assertTrue(v.same); assertEquals(1L, a.store.db.one("SELECT review FROM question WHERE id = ?", q(river).id) { it.long(0) })
+    }
+
+    @Test fun optionsThatWereLeftOutAreLookedFor() {
+        val bare = sum.copy(o = emptyList()); val three = color.copy(o = color.o.take(3)); val more = listOf(river, Q(4, "কোন মাসে বছরের প্রথম দিন থাকে?", listOf("জানুয়ারি", "মার্চ", "জুন", "মে"), "ক"), Q(5, "সপ্তাহে মোট কত দিন থাকে?", listOf("পাঁচ", "ছয়", "সাত", "আট"), "গ"))
+        val whole = listOf(river, sum, color) + more.drop(1); val first = listOf(river, bare, three) + more.drop(1)
+        for ((name, keys) in listOf("two" to "openrouter", "one" to "gemini")) {
+            val a = phone(name); a.ask("setKey", """{"provider":"$keys","key":"k"}"""); asked.clear()
+            // With one free key the better AI is out of requests, so the same AI is asked for the options it has missed.
+            reply = { m, p -> if (keys == "gemini" && "lite" !in m) null else if ("listed below" in p) page(whole.map { q -> q.copy(key = null) }) else if (p.startsWith("Answer these")) solve(p, right + (more[1].q to "ক") + (more[2].q to "গ")) else normal(m, p, page(first, "Test Officer Exam")) }
+            a.importPage(whole); a.readAll()
+            fun q(x: Q) = a.store.questions("WHERE q.text = ?", x.q).single()
+            assertEquals(name, sum.o, q(sum).options); assertEquals(color.o, q(color).options); assertNull(q(sum).doubt); assertEquals(Status.VERIFIED, q(sum).status); assertEquals(5, a.store.db.count("SELECT COUNT(*) FROM question"))
+            val again = asked.last { "listed below" in it.second }.second; assertEquals(2, Regex("Some of its options were missed").findAll(again).count())
+        }
+        // The page really ends in the middle of a question: it waits for the person, and is not checked by an AI.
+        val a = phone("cut"); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        reply = { m, p -> if ("listed below" in p) page(listOf(bare)) else normal(m, p, page(listOf(river, bare), "Test Officer Exam")) }
+        a.importPage(listOf(river, bare)); a.readAll()
+        assertEquals("1", a.ask("queue", """{"filter":"look"}""").at("held", "missing").s())
+        // The same photo is added once more, and this time everything is read. The question moves to the new page, and the old picture is not shown any more.
+        val b = phone("twice"); b.ask("setKey", """{"provider":"openrouter","key":"k"}"""); b.importPage(listOf(river, bare)); b.readAll(); val old = b.store.questions("WHERE q.text = ?", sum.q).single(); assertEquals(Status.INCOMPLETE, old.status)
+        reply = { m, p -> normal(m, p, page(listOf(river, sum), "Test Officer Exam")) }; b.importPage(listOf(river, sum)); b.readAll()
+        b.store.question(old.id)!!.let { assertEquals(Status.VERIFIED, it.status); assertEquals(sum.o, it.options); assertEquals(2, it.answer); assertNotEquals(old.pageId, it.pageId) }; assertEquals("2", b.ask("home").at("questions").s())
+        // Its picture is read once more, and now everything is there.
+        val id = a.store.questions("WHERE q.text = ?", sum.q).single().id; reply = { m, p -> if (p.startsWith("Each of these")) page(listOf(sum.copy(n = 1, key = null))) else normal(m, p, "") }
+        a.ask("crop", """{"id":$id,"data":"$b64"}"""); a.ask("recheck", """{"ids":[$id],"answers":true,"reading":true}"""); a.run()
+        a.store.question(id)!!.let { assertEquals(sum.o, it.options); assertEquals(Status.VERIFIED, it.status) }
+    }
+
+    @Test fun aPrintedAnswerFollowsItsOptionIntoAnotherOrder() {
+        val a = phone(); a.ask("setKey", """{"provider":"openrouter","key":"k"}""")
+        var now = listOf(color)
+        reply = { m, p -> normal(m, p, page(now, if (now[0].key == null) "First Exam" else "Second Exam")) }
+        a.importPage(now, "one"); a.readAll()
+        // The same question elsewhere, its options turned round: "দুটি" is now the third.
+        now = listOf(color.copy(n = 31, o = color.o.reversed(), key = "গ")); a.importPage(now, "two"); a.readAll()
+        val q = a.store.questions("WHERE q.kind = 'mcq'").single()
+        assertEquals(color.o, q.options); assertEquals(PrintedKey.Option(1), q.printed); assertEquals(1, q.answer); assertEquals(Status.VERIFIED, q.status)
     }
 
     @Test fun workContinuesAfterTheDailyLimit() {
@@ -511,6 +586,9 @@ class FlowTest {
         // The same page once more costs nothing: it waits until the person wants it.
         val again = a.photo("again"); asked.clear(); a.ask("add", """{"items":[{"file":$again}],"makes":["mcq","written"],"way":"find"}"""); a.ask("start"); assertEquals(1, a.help("hidden", { _, _ -> phoneText(many.take(3)) })); a.job.join()
         assertEquals(0, asked.size); assertEquals("1", a.ask("status").at("undecided").s()); assertEquals("true", a.ask("plan").at("pages", "0", "match", "same").s())
+        // Asked and answered before: "Add again anyway" is not asked a second time. Known questions are not stored twice.
+        reply = { _, p -> if (p.startsWith("Answer these")) solveMany(p) else page(many.take(3)) }; val wanted = a.photo("wanted"); a.ask("add", """{"items":[{"file":$wanted,"anyway":true}],"makes":["mcq"],"way":"find"}"""); assertTrue(a.store.wantsAgain(wanted)); a.ask("start"); a.help("hidden", { _, _ -> phoneText(many.take(3)) }); a.job.join()
+        assertEquals("1", a.ask("status").at("undecided").s()); assertTrue(asked.any { it.second.startsWith("These images") }); assertEquals("12", a.ask("home").at("questions").s()); assertFalse(a.store.wantsAgain(wanted)); assertNull(a.store.setting("again"))
         // Notes may well be wanted from the same page.
         val third = a.photo("third"); reply = { _, p -> if (p.contains("\"notes\"")) """{"notes":[{"h":"শিরোনাম","l":["একটি [[তথ্য]]"]}]}""" else """{"checks":[{"id":1,"ok":true,"s":"bangla","t":1,"v":false}]}""" }
         a.ask("add", """{"items":[{"file":$third}],"makes":["note"],"way":"none"}"""); a.ask("start"); a.help("hidden", { _, _ -> phoneText(many.take(3)) }); a.job.join(); assertEquals("13", a.ask("home").at("questions").s())

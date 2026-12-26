@@ -4,6 +4,7 @@ import { h, btn } from './ui.js';
 const ALL = [
   ['Add', [
     ['Photos, screenshots, PDFs or text', 'Any layout. You choose what it becomes: MCQ, written questions, notes or words.', 'add'],
+    ['See them large first', 'Tap a photo, or “See the pages” of a PDF. Swipe to the next one, tap to enlarge.', 'add'],
     ['Work in the background', 'Press Start and close the app. A notice tells you when it is ready.', 'add'],
     ['Exam, year and question numbers', 'You choose them, so nothing is guessed. Only the numbers you want are taken.', 'add'],
     ['Tell the AI', 'For example: only 1 to 100, skip the other year.', 'add'],
@@ -17,7 +18,7 @@ const ALL = [
     ['Current affairs', 'Copy a request, give it to ChatGPT, paste its answer. Every fact keeps a link to its source.', 'news']]],
   ['Review', [
     ['Look closely', 'With its picture. Correct the text, options, answer, explanation and subject.', 'review/look'],
-    ['Ready to approve', 'All of them with one tap, where the AIs agree and nothing looks wrong.', 'review/ready'],
+    ['Ready to approve', 'All of them with one tap, where the answer is confirmed and nothing looks wrong.', 'review/ready'],
     ['Hide the words you want to be asked', 'In a note, tap a word to hide it or show it.', 'review/note'],
     ['Let the AI look again', 'For one question or for many: Select, then Ask the AI.', 'review'],
     ['Answers that change with time', 'Office holders, records and the like come back for a look.', 'review/old'],

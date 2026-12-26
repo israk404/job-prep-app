@@ -42,28 +42,41 @@ object Misread {
     fun needsSecondLook(question: String, options: List<String>, offline: List<String>): Boolean =
         identicalOptions(options) || isLanguageQuestion(question) || unseenWords(question, options, offline).isNotEmpty()
 
+    /** How many options most questions of a page have, or 0 when nothing can be said. */
+    fun usual(options: List<List<String>>): Int = options.map { o -> o.count(String::isNotBlank) }.filter { it > 1 }.let { all -> all.groupingBy { it }.eachCount().maxByOrNull { it.value }?.takeIf { it.value >= 3 && it.value >= 0.7 * all.size }?.key ?: 0 }
+
+    /** An AI sometimes leaves options out, above all when they stand beside each other. */
+    fun lacksOptions(options: List<String>, usual: Int = 0): Boolean = options.count(String::isNotBlank) < maxOf(2, usual)
+
     /** True when two readings of a question say the same thing. */
     fun agree(q1: String, o1: List<String>, q2: String, o2: List<String>): Boolean =
-        strict(q1) == strict(q2) && o1.size == o2.size && o1.indices.all { strict(o1[it]) == strict(o2[it]) }
+        exactly(q1) == exactly(q2) && o1.size == o2.size && o1.indices.all { exactly(o1[it]) == exactly(o2[it]) }
 
     data class Merged(val question: String, val options: List<String>, val sure: Boolean)
 
     /** Joins two readings. Where they differ, the one the phone's own reading supports wins. */
     fun merge(q1: String, o1: List<String>, q2: String, o2: List<String>, offline: List<String>): Merged {
-        if (o1.size != o2.size) return Merged(q1, o1, false)
         var sure = true
         fun pick(a: String, b: String): String {
-            if (strict(a) == strict(b)) return a
+            if (exactly(a) == exactly(b)) return a
             val ua = unseenWords(a, emptyList(), offline).size
             val ub = unseenWords(b, emptyList(), offline).size
             if (offline.isEmpty() || ua == ub) sure = false
             return if (ub < ua) b else a
         }
         val q = pick(q1, q2)
+        if (o1.size != o2.size) {
+            // One reading has left something out. The longer list is right when it holds the other one too.
+            val (long, short) = if (o2.size > o1.size) o2 to o1 else o1 to o2
+            val fits = short.filter(String::isNotBlank).map(::exactly).let { s -> long.map(::exactly).containsAll(s) }
+            if (!fits && !lacksOptions(o1)) return Merged(q1, o1, false)
+            return Merged(q, long, sure && fits && long.none(String::isBlank) && offline.isNotEmpty() && unseenWords("", long, offline).isEmpty() && !identicalOptions(long))
+        }
         val o = o1.indices.map { pick(o1[it], o2[it]) }
         return Merged(q, o, sure && !identicalOptions(o))
     }
 
-    private fun strict(s: String) = BanglaText.asciiDigits(BanglaText.tidy(s)).lowercase()
+    /** Letters, digits and signs, without spaces: two texts that differ in this say something else. */
+    fun exactly(s: String) = BanglaText.asciiDigits(BanglaText.tidy(s)).lowercase()
         .filter { it.isLetterOrDigit() || it in '\u0980'..'\u09FF' || it in "+-<>/%√²³=" }
 }

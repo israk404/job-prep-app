@@ -7,7 +7,6 @@ enum class QuestionMatch { DIFFERENT, RELATED, SAME }
 /** Finds pages and questions that are already stored, before any AI is used. */
 object Repeats {
     const val SAME_PAGE = 0.30
-    const val MAYBE_PAGE = 0.13
 
     /** Sorted numbers instead of a set: thousands of pages are kept in memory this way. */
     fun fingerprint(pageText: String): IntArray = BanglaText.grams(pageText, 4).toIntArray().also { it.sort() }
@@ -39,12 +38,15 @@ object Repeats {
     /** True when a stored question can be recognised in the rough offline reading of a page. */
     fun isOnPage(question: IntArray, page: IntArray): Boolean = question.count { page.binarySearch(it) >= 0 } >= 0.5 * question.size
 
-    /** Weighs both signs: the page as a whole, and how many of its questions are stored already. */
+    /**
+     * Weighs both signs: the page as a whole, and how many of its questions are stored already. A page that is held back has to be worth the question:
+     * where most is new it is simply read, and the known questions are recognised one by one.
+     */
     fun judge(pageScore: Double, known: Int, about: Int): PageMatch {
         val share = known.toDouble() / maxOf(known, about, 1)
         return when {
-            pageScore >= SAME_PAGE || (known >= 3 && share >= 0.6) || (about <= 3 && known >= 1 && share > 0.9) -> PageMatch.SAME
-            (known >= 2 && share >= 0.25) || (known >= 1 && pageScore >= MAYBE_PAGE) -> PageMatch.MAYBE
+            (known >= 3 && share >= 0.6) || (about <= 3 && known >= 1 && share > 0.9) || (pageScore >= SAME_PAGE && (known == 0 || share >= 0.4)) -> PageMatch.SAME
+            known >= 2 && share >= 0.4 -> PageMatch.MAYBE
             else -> PageMatch.NEW
         }
     }
@@ -59,6 +61,10 @@ object Repeats {
         return if (same) QuestionMatch.SAME else if (alike >= 0.45) QuestionMatch.RELATED else QuestionMatch.DIFFERENT
     }
 
+    /** "Which of these is right?" is asked with ever other options. */
+    private fun clear(q: String) = BanglaText.letterCount(q) >= (if (BanglaText.numbers(q).size > 1) 12 else 16) && !Misread.isLanguageQuestion(q) && !VAGUE.containsMatchIn(BanglaText.tidy(q))
+    private val VAGUE = Regex(BanglaText.tidy("কোনটি|কোনগুলি|কোনগুলো|নিচের|নিম্নের|নিম্নোক্ত|নীচের") + "|following|below|which one|of these", RegexOption.IGNORE_CASE)
+
     /** SAME only when wording, numbers, "not" and options all agree. Lookalikes stay separate. */
     fun compare(q1: String, o1: List<String>, q2: String, o2: List<String>): QuestionMatch {
         val a = BanglaText.grams(q1, 3)
@@ -71,7 +77,9 @@ object Repeats {
         val sameSense = BanglaText.hasNegation(q1) == BanglaText.hasNegation(q2)
         val k1 = o1.map(BanglaText::key).filter { it.isNotEmpty() }.toSet()
         val k2 = o2.map(BanglaText::key).filter { it.isNotEmpty() }.toSet()
-        val options = if (k1.isEmpty() || k2.isEmpty()) 0.0 else k1.count { it in k2 }.toDouble() / minOf(k1.size, k2.size)
+        // One of them was read without its options. Then its words alone have to say what is asked.
+        if (k1.isEmpty() || k2.isEmpty()) return if (alike >= 0.90 && sameNumbers && sameSense && clear(q1) && clear(q2)) QuestionMatch.SAME else QuestionMatch.RELATED
+        val options = k1.count { it in k2 }.toDouble() / minOf(k1.size, k2.size)
         return if (alike >= 0.80 && sameNumbers && sameSense && options >= 0.75) QuestionMatch.SAME else QuestionMatch.RELATED
     }
 }

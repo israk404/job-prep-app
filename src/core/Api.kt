@@ -214,7 +214,9 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
     private fun cut(a: JsonObject): JsonElement {
         val image = GrayImage(a.num("w"), a.num("h"), Base64.getDecoder().decode(a.str("gray")))
         fun box(b: Box) = buildJsonArray { add(b.x0); add(b.y0); add(b.x1); add(b.y1) }
-        return buildJsonArray { Layout.cut(image).forEach { c -> addJsonObject { put("page", box(c.page)); put("columns", buildJsonArray { c.columns.forEach { add(box(it)) } }) } } }
+        // A tilted photo is turned straight first and then comes again.
+        if (!a["straight"].yes()) Layout.lean(image).let { if (it != 0.0) return buildJsonObject { put("lean", it) } }
+        return buildJsonObject { putJsonArray("pages") { Layout.cut(image, !a["together"].yes()).forEach { c -> addJsonArray { c.columns.forEach { add(box(it)) } } } } }
     }
 
     private fun page(a: JsonObject): JsonElement {

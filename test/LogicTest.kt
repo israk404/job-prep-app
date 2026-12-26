@@ -19,6 +19,12 @@ class LogicTest {
         assertFalse(BanglaText.usablePdfText("  "))
     }
 
+    @Test fun aPageIsHeldBackOnlyWhenMostOfItIsKnown() {
+        assertEquals(PageMatch.SAME, Repeats.judge(.1, 1, 1)); assertEquals(PageMatch.SAME, Repeats.judge(.5, 9, 12)); assertEquals("nothing was kept of this page", PageMatch.SAME, Repeats.judge(.6, 0, 12))
+        assertEquals(PageMatch.MAYBE, Repeats.judge(.2, 10, 21))
+        assertEquals(PageMatch.NEW, Repeats.judge(.2, 2, 21)); assertEquals("a small page with four known ones", PageMatch.NEW, Repeats.judge(.35, 4, 12)); assertEquals(PageMatch.NEW, Repeats.judge(.0, 1, 5))
+    }
+
     @Test fun onlyTheVerySameQuestionIsARepeat() {
         fun c(q: String, o: List<String> = cities) = Repeats.compare(capital, cities, q, o)
         assertEquals(QuestionMatch.SAME, c("বাংলাদেশের রাজধানীর নাম কি?", cities.reversed()))
@@ -26,6 +32,9 @@ class LogicTest {
         assertNotEquals(QuestionMatch.SAME, c(capital, listOf("ঢাকা", "যশোর", "বগুড়া", "পাবনা")))
         assertNotEquals(QuestionMatch.SAME, Repeats.compare("৩০ জন লোক ১২ দিনে একটি কাজ করলে ২০ জন কত দিনে করবে?", listOf("১৮", "২০"), "৩০ জন লোক ১৫ দিনে একটি কাজ করলে ২০ জন কত দিনে করবে?", listOf("১৮", "২০")))
         assertEquals(QuestionMatch.DIFFERENT, c("কম্পিউটারের মস্তিষ্ক কোনটি?"))
+        // Read without its options, a question is still known when its words say enough.
+        assertEquals(QuestionMatch.SAME, c("বাংলাদেশের রাজধানীর নাম কি?", emptyList())); assertEquals(QuestionMatch.SAME, Repeats.compare(capital, emptyList(), capital, emptyList()))
+        for (vague in listOf("নিচের কোনটি মৌলিক সংখ্যা?", "নিচের কোন বানানটি শুদ্ধ?", "Which of the following is correct?")) assertEquals(QuestionMatch.RELATED, Repeats.compare(vague, listOf("ক", "খ"), vague, emptyList()))
     }
 
     @Test fun keysAreUnderstood() {
@@ -55,6 +64,12 @@ class LogicTest {
         val m = Misread.merge("‘ইরাতম’ কী?", listOf("চা", "ধান"), "‘ইরাটম’ কী?", listOf("চা", "ধান"), phone)
         assertTrue(m.sure); assertEquals("‘ইরাটম’ কী?", m.question)
         assertFalse(Misread.merge("ইরাক", listOf("ক", "খ"), "ইরান", listOf("ক", "খ"), phone).sure)
+        // Options that one reading has left out come from the other one.
+        val four = listOf("চা", "ধান", "ইক্ষু", "পাট"); val page = listOf("‘ইরাটম’ কী? চা ধান ইক্ষু পাট")
+        for (few in listOf(emptyList(), listOf("চা", "ধান", "ইক্ষু"))) for ((x, y) in listOf(few to four, four to few)) Misread.merge("‘ইরাটম’ কী?", x, "‘ইরাটম’ কী?", y, page).let { assertEquals(four, it.options); assertTrue(it.sure) }
+        assertFalse(Misread.merge("‘ইরাটম’ কী?", emptyList(), "‘ইরাটম’ কী?", listOf("চা", "ধান", "ইক্ষু", "আখ"), page).sure)
+        assertEquals(listOf("চা", "আম"), Misread.merge("‘ইরাটম’ কী?", listOf("চা", "আম"), "‘ইরাটম’ কী?", four, page).options)
+        assertEquals(4, Misread.usual(listOf(four, four, four, emptyList()))); assertEquals(0, Misread.usual(listOf(four, four.take(3), four, four.take(2)))); assertTrue(Misread.lacksOptions(four.take(3), 4)); assertFalse(Misread.lacksOptions(four.take(3), 0))
     }
 
     @Test fun answersNeedAgreement() {
@@ -70,6 +85,8 @@ class LogicTest {
         assertEquals(Status.NO_CORRECT_OPTION, Answers.decide(PrintedKey.NoCorrectOption, none, a, none).status)
         assertEquals(Status.NEEDS_REVIEW, Answers.decide(PrintedKey.NoCorrectOption, a, a, a).status)
         assertFalse(Answers.needsStronger(key, a, a)); assertTrue(Answers.needsStronger(key, a, b))
+        // The better of two AIs confirms what is printed: enough. The other way round it is not.
+        assertFalse(Answers.needsStronger(key, b, a)); assertEquals(Status.VERIFIED, Answers.decide(key, b, a, null).status); assertEquals(Status.NEEDS_REVIEW, Answers.decide(key, a, b, null).status)
     }
 
     private val nurse = ExamHeading("Nurse Exam", null, 2023)
@@ -107,13 +124,41 @@ class LogicTest {
         assertTrue(Backups.looksWrong(100, 10)); assertFalse(Backups.looksWrong(100, 90))
     }
 
+    /** Draws lines of print: each entry is "from-to" in hundredths of the width, several for one line, or an empty line. */
+    private fun drawn(w: Int, h: Int, lean: Double = 0.0, dark: Boolean = false, rule: Int? = null, line: (Int) -> List<IntRange>): GrayImage = GrayImage(w, h, ByteArray(w * h) { i ->
+        val x = i % w; val y = i / w + (x * lean).toInt(); val n = y / 26; val print = y % 26 in 4..15 && x % 11 < 6 && y in 30 until h - 30 && line(n).any { x * 100 / w in it }
+        (if (print || rule != null && x in rule..rule + 2 && i / w % 5 < 3) (if (dark) 225 else 30) else if (dark) 25 else 235).toByte()
+    })
+
     @Test fun columnsOfADrawnPage() {
-        val w = 1000; val h = 1400
-        val px = ByteArray(w * h) { i -> val x = i % w; val y = i / w; (if (y % 20 < 7 && (x in 60..470 || x in 530..940) && x % 9 < 5) 30 else 235).toByte() }
-        val cut = Layout.cut(GrayImage(w, h, px)).single()
-        assertEquals(2, cut.columns.size)
-        assertTrue(cut.columns[0].x1 in 0.5..0.58 && cut.columns[1].x0 in 0.42..0.5)
-        assertEquals(1, Layout.cut(GrayImage(w, h, ByteArray(w * h) { i -> (if (i / w % 20 < 7 && i % w in 60..940 && i % 9 < 5) 30 else 235).toByte() })).single().columns.size)
+        val two: (Int) -> List<IntRange> = { n -> listOf(if (n % 7 == 6) 6..30 else 6..47, if (n % 5 == 4) 53..70 else 53..94) }
+        for (p in listOf(drawn(1000, 1500, line = two), drawn(1000, 1500, .03, line = two), drawn(1000, 1500, dark = true, line = two), drawn(1000, 1500, rule = 499, line = two))) {
+            val c = Layout.cut(p).single().columns
+            assertEquals(2, c.size); assertTrue("$c", c[0].x1 in .48..0.56 && c[1].x0 in .44..0.52)
+        }
+        assertEquals(1, Layout.cut(drawn(1000, 1500) { listOf(6..94) }).single().columns.size)
+        // Two pages of an open book, each with two columns.
+        assertEquals(listOf(2, 2), Layout.cut(drawn(2000, 1300, rule = 999) { listOf(3..23, 27..47, 53..73, 77..97) }.let { g -> GrayImage(g.w, g.h, ByteArray(g.px.size) { if (it % g.w in 990..1010) 20 else g.px[it] }) }).map { it.columns.size })
+        // Two columns on one wide page are not two pages.
+        assertEquals(listOf(2), Layout.cut(drawn(1800, 1300, line = two)).map { it.columns.size })
+    }
+
+    @Test fun aTiltedPhotoIsNoticed() {
+        val lines: (Int) -> List<IntRange> = { n -> if (n % 6 == 5) emptyList() else listOf(5..(if (n % 3 == 2) 60 else 94)) }
+        for ((lean, degrees) in listOf(.0 to 0.0, .005 to 0.0, .05 to -2.9, -.035 to 2.0, .1 to -5.7)) assertEquals(degrees, Layout.lean(drawn(1200, 1600, lean, line = lines)), .4)
+        assertEquals("a picture without any lines", 0.0, Layout.lean(GrayImage(600, 600, ByteArray(360_000) { -1 })), .0)
+    }
+
+    @Test fun optionsInTwoColumnsStayWithTheirQuestion() {
+        // A question, then two lines with two options each. Some questions are short and end before the second column.
+        val page: (Int) -> List<IntRange> = { n -> when { n % 4 == 3 -> emptyList(); n % 4 == 0 -> listOf(5..(if (n % 3 == 0) 80 else 36)); else -> listOf(5..22, 50..66) } }
+        val short: (Int) -> List<IntRange> = { n -> when { n % 4 == 3 -> emptyList(); n % 4 == 0 -> listOf(5..36); else -> listOf(5..22, 50..66) } }
+        val row: (Int) -> List<IntRange> = { n -> if (n % 3 == 0) listOf(5..40) else if (n % 3 == 1) listOf(5..18, 28..40, 52..64, 76..88) else emptyList() }
+        for ((w, h) in listOf(1000 to 1500, 1400 to 900, 900 to 700)) for (l in listOf(page, short, row)) for (lean in listOf(.0, .025, -.035)) for (dark in listOf(false, true))
+            assertEquals("$w x $h, $lean", listOf(1), Layout.cut(drawn(w, h, lean, dark, line = l)).map { it.columns.size })
+        // A word and its meaning stay on one line when the person asks for words.
+        val words: (Int) -> List<IntRange> = { listOf(5..20, 45..80) }
+        assertEquals(1, Layout.cut(drawn(1000, 1500, line = words), columns = false).single().columns.size)
     }
 
     @Test fun aBcsIsTheSameHoweverItIsWritten() {

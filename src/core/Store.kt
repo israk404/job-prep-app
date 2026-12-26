@@ -86,6 +86,10 @@ class Store(val db: Db, val now: () -> Instant) {
     fun setting(name: String): String? = db.one("SELECT value FROM setting WHERE name = ?", name) { it.text(0) }
     fun set(name: String, value: String?) = if (value == null) db.run("DELETE FROM setting WHERE name = ?", name) else db.run("INSERT OR REPLACE INTO setting(name, value) VALUES(?, ?)", name, value)
 
+    /** Files the person wants to have read once more although they were added before. */
+    fun wantsAgain(file: Long): Boolean = "$file" in setting("again").orEmpty().split(',')
+    fun wantAgain(file: Long, on: Boolean) = set("again", (setting("again").orEmpty().split(',') - "$file" - "" + if (on) listOf("$file") else emptyList()).joinToString(",").ifEmpty { null })
+
     fun pages(where: String, vararg args: Any?): List<Page> = db.query("$PAGE WHERE $where", *args, map = ::page)
     fun questions(where: String, vararg args: Any?): List<Question> = db.query("$QUESTION $where", *args, map = ::question)
     fun question(id: Long): Question? = questions("WHERE q.id = ?", id).firstOrNull()
@@ -130,20 +134,27 @@ class Store(val db: Db, val now: () -> Instant) {
             val old = question(twin.first.id)!!
             // What an AI made never changes a question that came from a source.
             val betterText = old.status == Status.INCOMPLETE && complete
-            val newKey = !q.made && old.printed == PrintedKey.Missing && q.key != PrintedKey.Missing
+            // The other source may print the same options in another order.
+            val key = if (betterText) q.key else sameOption(q.key, options, old.options)
+            val newKey = !q.made && key != PrintedKey.Missing && (old.printed == PrintedKey.Missing || betterText)
             val newWhy = !q.made && old.source != "printed" && old.source != "user" && q.explanation != null
+            // Read once more, a page may be cut better than before, so the question is shown where it was found now.
+            val reread = old.pageId != null && old.pageId != page.id && db.count("SELECT COUNT(*) FROM page p JOIN file f ON f.id = p.file_id JOIN file n ON n.sha = f.sha WHERE p.id = ${old.pageId} AND n.id = ${page.file}") > 0
+            if (betterText || reread) db.run("UPDATE question SET page_id = ?, place = NULL WHERE id = ?", page.id, old.id)
+            // A letter that was printed elsewhere may belong to another order of the options.
+            if (betterText && !newKey && !reread && old.pageId != page.id) db.run("UPDATE question SET printed = NULL WHERE id = ?", old.id)
             if (betterText) {
-                db.run("UPDATE question SET text = ?, options = ?, status = ?, checked = 0 WHERE id = ?", q.question, options.packed(), Status.NEEDS_REVIEW.name, old.id)
+                db.run("UPDATE question SET text = ?, options = ?, status = ?, note = NULL, doubt = ?, checked = 0 WHERE id = ?", q.question, options.packed(), Status.NEEDS_REVIEW.name, unsure ?: doubt, old.id)
                 finder.put(Stored(old.id, q.question, options, q.written))
             }
-            if (newKey) db.run("UPDATE question SET printed = ?, answer = ?, checked = 0 WHERE id = ?", q.key.packed(), (q.key as? PrintedKey.Option)?.index, old.id)
+            if (newKey) db.run("UPDATE question SET printed = ?, answer = ?, checked = 0 WHERE id = ?", key.packed(), (key as? PrintedKey.Option)?.index, old.id)
             if (newWhy) db.run("UPDATE question SET explanation = ?, source = 'printed', checked = 0 WHERE id = ?", q.explanation, old.id)
             if ((betterText || newKey || newWhy) && old.review == APPROVED) db.run("UPDATE question SET review = 0 WHERE id = ?", old.id)
             see(old.id, page.id, q.number, exam)
             return@together Added.Known(old.id, betterText || newKey || newWhy)
         }
         val status = if (!complete) Status.INCOMPLETE else Status.NEEDS_REVIEW
-        val note = if (!complete) "Part of this question is missing on the page." else if (unsure != null) "Two readings of this question differ. Check the wording." else null
+        val note = if (!complete) "A part of this question was not found." else if (unsure != null) "Two readings of this question differ. Check the wording." else null
         // A copied written question has nothing to check yet. One that an AI made is looked at by another AI.
         val done = !complete || (q.written && !q.made)
         val id = keep(if (q.written) Kind.WRITTEN else Kind.MCQ, q.question, options, page, (q.key as? PrintedKey.Option)?.index?.takeIf { it < options.size && !q.written }, q.key.packed(), status, note, q.explanation, if (q.made) "ai" else "printed", q.needsPicture, unsure ?: doubt, done, if (match == QuestionMatch.RELATED) twin.first.id else null, q.made)
@@ -151,6 +162,16 @@ class Store(val db: Db, val now: () -> Instant) {
         if (q.written) db.run("UPDATE question SET form = ?, marks = ? WHERE id = ?", q.form ?: Written.SHORT, q.marks, id)
         see(id, page.id, q.number, exam)
         Added.New(id)
+    }
+
+    /** The printed answer of [from], as it stands in the list [to]. Missing when that list does not hold it. */
+    private fun sameOption(key: PrintedKey, from: List<String>, to: List<String>): PrintedKey {
+        if (key !is PrintedKey.Option) return key
+        val option = from.getOrNull(key.index) ?: return PrintedKey.Missing
+        val same = Misread.exactly(option).let { e -> to.indices.filter { e.isNotEmpty() && Misread.exactly(to[it]) == e } }
+        if (same.size == 1) return PrintedKey.Option(same[0])
+        val want = BanglaText.key(option); val keys = to.map(BanglaText::key)
+        return (keys.indices.filter { want.isNotEmpty() && keys[it] == want }.ifEmpty { keys.indices.filter { i -> minOf(keys[i].length, want.length) > 2 && (keys[i] in want || want in keys[i]) } }).singleOrNull()?.let { PrintedKey.Option(it) } ?: PrintedKey.Missing
     }
 
     private fun keep(kind: String, text: String, options: List<String>, page: Page, answer: Int? = null, printed: String? = null, status: Status = Status.NEEDS_REVIEW, note: String? = null, explanation: String? = null, source: String? = null, picture: Boolean = false, doubt: String? = null, checked: Boolean = false, similar: Long? = null, made: Boolean = true): Long {
@@ -213,7 +234,7 @@ class Store(val db: Db, val now: () -> Instant) {
         if (q.number == null) return null
         val near = db.query(
             // The parts of a written question stand on one page under one number.
-            "SELECT q.id, q.text, q.options FROM seen s JOIN question q ON q.id = s.question_id JOIN page p ON p.id = s.page_id WHERE p.file_id = ? AND s.number = ? AND p.no BETWEEN ${page.no - 1} AND ${page.no + 1} AND q.kind = ?" + if (q.written) " AND p.id <> ${page.id}" else "",
+            "SELECT q.id, q.text, q.options FROM seen s JOIN question q ON q.id = s.question_id JOIN page p ON p.id = s.page_id WHERE p.file_id IN (SELECT f.id FROM file f JOIN file n ON n.sha = f.sha WHERE n.id = ?) AND s.number = ? AND p.no BETWEEN ${page.no - 1} AND ${page.no + 1} AND q.kind = ?" + if (q.written) " AND p.id <> ${page.id}" else "",
             page.file, q.number, if (q.written) Kind.WRITTEN else Kind.MCQ
         ) { Stored(it.long(0), it.text(1)!!, unpack(it.text(2)), q.written) }
         if (q.written) return near.firstOrNull { Repeats.sameWritten(it.text, q.question) == QuestionMatch.SAME }?.let { it to QuestionMatch.SAME }
@@ -245,7 +266,11 @@ class Store(val db: Db, val now: () -> Instant) {
         val spots = LinkedHashMap(here.associate { it.id to Place.find(it.text, it.options, lines) })
         here.forEachIndexed { i, q -> if (spots.getValue(q.id).isEmpty()) spots[q.id] = Place.between(here.getOrNull(i - 1)?.let { spots.getValue(it.id).lastOrNull() }, here.getOrNull(i + 1)?.let { spots.getValue(it.id).firstOrNull() }) }
         val reasons = Place.explanations(spots, lines)
-        for (q in here) db.run("UPDATE question SET place = ? WHERE id = ?", Place.pack(spots.getValue(q.id), reasons[q.id].orEmpty()), q.id)
+        for (q in here) {
+            // Where something is missing, the person sees everything down to the next question.
+            val open = q.kind == Kind.MCQ && q.status == Status.INCOMPLETE
+            db.run("UPDATE question SET place = ? WHERE id = ?", if (open) Place.pack(Place.reaching(spots.getValue(q.id), spots.values)) else Place.pack(spots.getValue(q.id), reasons[q.id].orEmpty()), q.id)
+        }
     }
 
     /** Learning days start at 3 am, so a late evening still counts as the same day. */

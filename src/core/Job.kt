@@ -264,19 +264,23 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
     /** Returns each question with the words nobody else could confirm, and the other reading when two readings still differ. */
     private fun secondLook(read: List<ReadQuestion>, images: List<ByteArray>, offline: List<String>, reader: Model, exact: Boolean): List<Triple<ReadQuestion, String?, String?>> {
         fun words(q: ReadQuestion) = if (offline.isEmpty()) Misread.NOT_COMPARED else Misread.unseenWords(q.question, q.options, offline).ifEmpty { null }?.packed()
-        val flagged = read.withIndex().filter { (_, q) -> q.question.isNotBlank() && (offline.isEmpty() || if (exact) Misread.unseenWords(q.question, q.options, offline).isNotEmpty() else Misread.needsSecondLook(q.question, q.options, offline)) }
-        val eyes = ai.model(Role.LOOK)?.takeIf { it != reader && images.isNotEmpty() }
-        val again: Map<Int, ReadQuestion> = if (flagged.isEmpty() || eyes == null) emptyMap() else try {
-            Reading.parse(ai.ask(eyes, "look again", Reading.againPrompt(flagged.map { it.index + 1 to it.value }), images))?.questions.orEmpty().mapNotNull { q -> q.number?.let { it - 1 to q } }.toMap()
+        val usual = Misread.usual(read.map { it.options })
+        fun lacking(q: ReadQuestion) = !q.written && Misread.lacksOptions(q.options, usual)
+        val flagged = read.withIndex().filter { (_, q) -> q.question.isNotBlank() && (offline.isEmpty() || lacking(q) || if (exact) Misread.unseenWords(q.question, q.options, offline).isNotEmpty() else Misread.needsSecondLook(q.question, q.options, offline)) }
+        fun look(eyes: Model, at: List<IndexedValue<ReadQuestion>>): Map<Int, ReadQuestion> = if (at.isEmpty() || images.isEmpty()) emptyMap() else try {
+            Reading.parse(ai.ask(eyes, "look again", Reading.againPrompt(at.map { it.index + 1 to it.value }, ::lacking), images))?.questions.orEmpty().mapNotNull { q -> q.number?.let { it - 1 to q } }.toMap()
         } catch (e: AiTrouble) {
             if (e.kind == Trouble.STOPPED) throw e
             warnings += "Second reading skipped for some questions: " + e.message
             emptyMap()
         }
+        val seen = ai.model(Role.LOOK)?.takeIf { it != reader }?.let { look(it, flagged) }.orEmpty()
+        // Without another AI the same one is at least asked for the options it has left out.
+        val again = seen + look(reader, flagged.filter { (i, q) -> lacking(q) && i !in seen })
         return read.mapIndexed { i, q ->
             val b = again[i]
             when {
-                exact && Misread.unseenWords(q.question, q.options, offline).isEmpty() -> Triple(q, null, null)
+                exact && !lacking(q) && Misread.unseenWords(q.question, q.options, offline).isEmpty() -> Triple(q, null, null)
                 b == null -> Triple(q, words(q), if (Misread.identicalOptions(q.options)) buildJsonObject { put("q", q.question); put("o", q.options.packed()) }.toString() else null)
                 Misread.agree(q.question, q.options, b.question, b.options) && !Misread.identicalOptions(q.options) -> Triple(q, null, null)
                 else -> {
@@ -309,6 +313,12 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
     }
 
     private fun compare(q: Question, seen: ReadQuestion) {
+        if (q.status == Status.INCOMPLETE && q.kind == Kind.MCQ && Answers.isComplete(seen.question, seen.options)) {
+            db.run("UPDATE question SET text = ?, options = ?, status = ?, note = NULL, doubt = NULL, checked = 0 WHERE id = ?", seen.question, seen.options.packed(), Status.NEEDS_REVIEW.name, q.id)
+            if (seen.explanation != null && q.explanation == null) db.run("UPDATE question SET explanation = ?, source = 'printed' WHERE id = ?", seen.explanation, q.id)
+            store.finder.put(Stored(q.id, seen.question, seen.options, false))
+            return
+        }
         val same = Misread.agree(q.text, q.options, seen.question, seen.options)
         val note = if (same) "Read again from the picture: the same text." else "Read again from the picture: the text differs."
         db.run("UPDATE question SET doubt = ?, note = ? WHERE id = ?", if (same) null else buildJsonObject { put("q", seen.question); put("o", seen.options.packed()) }.toString(), note, q.id)
@@ -370,7 +380,9 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
             if (second != null) optional { vote(Role.SECOND, second, forSecond) }
             val judge = ai.model(Role.JUDGE)
             val split = batch.filter { q -> votes(q).let { Answers.needsStronger(q.printed, it[Role.FIRST], it[Role.SECOND]) } }
-            if (judge != null && split.isNotEmpty()) optional { vote(Role.JUDGE, judge, split) }
+            if (judge != null) optional { closer(judge, split) }
+            // Nobody else could be asked: the same AI looks again, this time slowly and at both answers.
+            else optional { closer(first, split.filter { q -> q.printed is PrintedKey.Option && Role.SECOND !in votes(q) }) }
             settle(batch, first)
             steps++; progress = progress.copy(stage = "Checking answers", done = (total - waitingAnswers()).coerceAtLeast(0), total = total)
         }
@@ -384,15 +396,26 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
 
     private fun votes(q: Question): Map<Role, Solved> = db.query("SELECT role, option, reason, subject, topic, changes FROM vote WHERE question_id = ?", q.id) { Role.valueOf(it.text(0)!!) to Solved(it.intOrNull(1), it.text(2).orEmpty(), it.text(3), it.text(4), it.intOrNull(5)?.let { c -> c == 1 }) }.toMap()
 
+    /** Lets an AI decide between the answers a question got so far. */
+    private fun closer(model: Model, questions: List<Question>, single: Boolean = false) {
+        fun given(q: Question): List<Int?> = ((if (q.answer != null || q.printed == PrintedKey.NoCorrectOption) listOf(q.answer) else emptyList()) + votes(q).values.map { it.option }).distinct()
+        val (split, other) = questions.filter { Role.JUDGE !in votes(it) }.partition { !it.picture && given(it).size > 1 }
+        if (split.isNotEmpty()) {
+            val items = split.mapIndexed { i, q -> ToSolve(i + 1, q.text, q.options) to given(q) }
+            save(Role.JUDGE, model, split, Answers.parseSolved(ai.ask(model, "solve", Answers.closerPrompt(items), single = single, care = 2), items.map { it.first }))
+        }
+        if (other.isNotEmpty()) vote(Role.JUDGE, model, other, single)
+    }
+
     private fun vote(role: Role, model: Model, questions: List<Question>, single: Boolean = false) {
         val open = questions.filter { role !in votes(it) }
         val (drawn, plain) = open.partition { it.picture }
         if (plain.isNotEmpty()) {
             val items = plain.mapIndexed { i, q -> ToSolve(i + 1, q.text, q.options) }
-            var solved = Answers.parseSolved(ai.ask(model, "solve", Answers.solvePrompt(items), single = single), items)
+            var solved = Answers.parseSolved(ai.ask(model, "solve", Answers.solvePrompt(items), single = single, care = 1), items)
             if (solved.size < items.size) {
                 val rest = items.filter { it.id !in solved }
-                solved = solved + Answers.parseSolved(ai.ask(model, "solve", Answers.solvePrompt(rest), single = single), rest)
+                solved = solved + Answers.parseSolved(ai.ask(model, "solve", Answers.solvePrompt(rest), single = single, care = 1), rest)
             }
             if (solved.isEmpty()) throw AiTrouble(Trouble.OTHER, "${model.name} sent answers that could not be understood.")
             save(role, model, plain, solved)
@@ -400,7 +423,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         for (q in drawn) {
             val images = q.pageId?.let { p -> store.pages("id = ?", p).firstOrNull()?.let { page -> (0 until page.images).mapNotNull { files.read(picture(p, it)) } } }.orEmpty()
             val items = listOf(ToSolve(1, q.text, q.options))
-            save(role, model, listOf(q), Answers.parseSolved(ai.ask(model, "solve", Answers.solvePrompt(items) + "The question needs a drawing or chart. Find it on the page in the images.\n", images, single = single), items))
+            save(role, model, listOf(q), Answers.parseSolved(ai.ask(model, "solve", Answers.solvePrompt(items) + "The question needs a drawing or chart. Find it on the page in the images.\n", images, single = single, care = 1), items))
         }
     }
 
@@ -425,7 +448,7 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         val decided = batch.map { q -> val v = votes(q); Triple(q, v, Answers.decide(q.printed.let { if (it is PrintedKey.Option && it.index >= q.options.size) PrintedKey.Missing else it }, v[Role.FIRST], v[Role.SECOND], v[Role.JUDGE], q.made)) }
         val toCheck = decided.filter { (q, _, d) -> q.explanation != null && q.source == "printed" && d.answer != null && d.status != Status.NEEDS_REVIEW }
         val items = toCheck.mapIndexed { i, (q, _, d) -> Triple(ToSolve(i + 1, q.text, q.options), d.answer!!, q.explanation!!) }
-        val checks = if (items.isEmpty()) emptyMap() else Answers.parseExplanations(ai.ask(checker, "explanations", Answers.explanationPrompt(items)))
+        val checks = if (items.isEmpty()) emptyMap() else Answers.parseExplanations(ai.ask(checker, "explanations", Answers.explanationPrompt(items), care = 1))
         val byQuestion = toCheck.mapIndexed { i, t -> t.first.id to checks[i + 1] }.toMap()
         db.together {
             for ((q, v, d) in decided) {
@@ -435,7 +458,8 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
                 if (text == null && d.answer != null) v.values.firstOrNull { it.option == d.answer && it.reason.isNotBlank() }?.let { text = it.reason; source = "ai" }
                 val note = listOfNotNull(d.note, c?.problem?.let { "Printed explanation corrected: $it" }?.takeIf { source == "fixed" }).joinToString(" ")
                 db.run("UPDATE question SET answer = ?, status = ?, note = ?, explanation = ?, source = ?, old_explanation = ?, checked = 1 WHERE id = ?", d.answer, d.status.name, note, text, source, old, q.id)
-                file(q, v.values.map { Filed(it.subject, it.topic, it.changes) })
+                // The better AI files better.
+                file(q, listOf(Role.SECOND, Role.JUDGE, Role.FIRST).mapNotNull { v[it] }.map { Filed(it.subject, it.topic, it.changes) })
             }
         }
     }
@@ -549,16 +573,17 @@ class Job(private val store: Store, private val ai: Ai, private val files: Files
         val old = db.query("SELECT role, model, option, reason, subject, topic, changes FROM vote WHERE question_id = ?", id) { r -> List(7) { i -> if (r.isNull(i)) null else if (i == 2 || i == 6) r.long(i) else r.text(i) } }
         db.run("DELETE FROM vote WHERE question_id = ?", id)
         var last: AiTrouble? = null
-        fun ask(role: Role) { ai.model(role)?.let { m -> try { vote(role, m, listOf(q), true) } catch (e: AiTrouble) { last = e } } }
-        ask(Role.FIRST); ask(Role.SECOND)
-        if (votes(q).values.map { it.option }.let { v -> v.any { it != q.answer } }) ask(Role.JUDGE)
+        fun attempt(block: () -> Unit) = try { block() } catch (e: AiTrouble) { last = e }
+        for (role in listOf(Role.FIRST, Role.SECOND)) ai.model(role)?.let { m -> attempt { vote(role, m, listOf(q), true) } }
+        votes(q).let { v -> if (v.values.any { it.option != q.answer } && v[Role.SECOND]?.option != q.answer) (ai.model(Role.JUDGE) ?: ai.model(Role.FIRST)?.takeIf { Role.SECOND !in v })?.let { m -> attempt { closer(m, listOf(q), true) } } }
         val said = votes(q)
         if (said.isEmpty()) {
             db.together { old.forEach { db.run("INSERT OR REPLACE INTO vote(question_id, role, model, option, reason, subject, topic, changes) VALUES(?,?,?,?,?,?,?,?)", id, *it.toTypedArray()) } }
             throw last ?: AiTrouble(Trouble.NO_KEY, "Add an AI key in Settings first.")
         }
         val with = said.values.count { it.option == q.answer }
-        val same = with * 2 > said.size
+        // The best of those that answered counts: a weaker one alone must not take back what the person has approved.
+        val same = (said[Role.JUDGE] ?: said[Role.SECOND] ?: said[Role.FIRST])!!.option == q.answer
         val day = java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.ENGLISH).withZone(java.time.ZoneId.systemDefault()).format(store.now())
         if (same) db.run("UPDATE question SET note = ? WHERE id = ?", "Checked again on $day. $with of ${said.size} AIs give the same answer.", id)
         else db.run("UPDATE question SET review = 0, checked = 1, status = 'NEEDS_REVIEW', note = ? WHERE id = ?", "You asked for a check on $day, and the AIs do not confirm the answer in your bank.", id)

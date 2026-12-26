@@ -35,13 +35,14 @@ class Adding(private val store: Store, private val ai: Ai, private val prep: Pre
             exam?.takeIf { way == Batch.ONE }?.let { buildJsonObject { put("name", it.name); put("post", it.post); put("year", it.year) }.toString() }, if (a["single"].yes()) 1 else 0, low, high, a["wish"].text()?.trim()?.take(1000)?.ifEmpty { null })
     }
 
-    /** Photos and PDF pages: {"items": [{"file": 3, "pages": [1, 2]}], "makes": ["mcq"], "way": "one", "exam": {"name": "", "year": 2024}, "single": true, "low": 1, "high": 100, "wish": ""}. */
+    /** Photos and PDF pages: {"items": [{"file": 3, "pages": [1, 2], "anyway": false}], "makes": ["mcq"], "way": "one", "exam": {"name": "", "year": 2024}, "single": true, "low": 1, "high": 100, "wish": ""}. */
     fun pages(a: JsonObject): JsonElement = db.together {
         needKey()
         val items = (a["items"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { i -> i["file"].text()?.toLongOrNull()?.let { it to ((i["pages"] as? JsonArray)?.mapNotNull { n -> n.int() } ?: listOf(1)) } }.filter { it.second.isNotEmpty() }
         if (items.isEmpty()) throw Refused("Choose some pages first.")
         val b = batch(a)
         items.forEach { (file, pages) -> prep.add(b, file, pages) }
+        (a["items"] as JsonArray).forEach { i -> (i as? JsonObject)?.takeIf { it["anyway"].yes() }?.get("file").text()?.toLongOrNull()?.let { store.wantAgain(it, true) } }
         buildJsonObject { put("batch", b); put("pages", items.sumOf { it.second.size }) }
     }
 

@@ -181,7 +181,7 @@ class GuardService : Service() {
         }
         if (a == null || t < again) return
         // Nobody is sent away from a call.
-        if (audio.mode != AudioManager.MODE_NORMAL) { again = t + 3000; return }
+        if (audio.mode != AudioManager.MODE_NORMAL) { again = t + 1000; return }
         // The questions are there already.
         if (app.asking) { again = t + 500; return }
         val d = app.api.gate.look(a.id); val left = d.seconds

@@ -24,11 +24,11 @@ object Answers {
     fun isComplete(question: String, options: List<String>): Boolean =
         BanglaText.letterCount(question) >= 2 && options.size in 2..Reading.LETTERS.length && options.none { it.isBlank() }
 
-    /** A stronger AI is asked only when somebody disagrees. */
+    /** A closer look is needed only when somebody disagrees. [b] is the better one of the two: when it confirms what is printed, that is enough. */
     fun needsStronger(printed: PrintedKey, a: Solved?, b: Solved?): Boolean {
         val votes = listOfNotNull(a, b).map { it.option }.distinct()
         return when (printed) {
-            is PrintedKey.Option -> votes.any { it != printed.index }
+            is PrintedKey.Option -> votes.any { it != printed.index } && (b == null || b.option != printed.index)
             PrintedKey.NoCorrectOption -> votes.any { it != null }
             PrintedKey.Missing -> votes.size > 1 || votes == listOf(null)
         }
@@ -44,7 +44,8 @@ object Answers {
                 val p = printed.index
                 val against = votes.filter { it.option != p }
                 if (against.isEmpty()) return Decision(Status.VERIFIED, p, if (made) "All checks agree." else "Printed answer confirmed.")
-                if (stronger?.option == p) return Decision(Status.VERIFIED, p, "One AI disagreed, but the stronger check confirmed " + if (made) "this answer." else "the printed answer.")
+                val best = stronger ?: b
+                if (best?.option == p) return Decision(Status.VERIFIED, p, (if (against.size == 1) "One AI said ${letter(against[0].option)}." else "Two AIs said something else.") + " A closer check confirmed " + if (made) "this answer." else "the printed answer.")
                 val other = against.map { it.option }.distinct().joinToString(" or ") { letter(it) }
                 return Decision(Status.NEEDS_REVIEW, p, (if (made) "The AI that made this question says" else "The source says") + " ${letter(p)}, but the AI check says $other.")
             }
@@ -72,14 +73,27 @@ object Answers {
 
     fun solvePrompt(items: List<ToSolve>): String = buildString {
         append("Answer these multiple-choice questions from Bangladeshi job exams. Work each one out yourself; calculate carefully where needed.\n")
-        append("Judge spelling questions letter by letter. If no option is right, use \"none\".\n")
-        append("\"why\" is one or two short sentences in the language of the question.\n")
+        append("For each question write \"why\" first: the fact, rule or calculation that decides it, in one or two short sentences in the language of the question. Compare every option with it. Only then write \"a\", the letter of the option that follows from it. If no option is right, use \"none\".\n")
+        append(CUSTOM)
         append(CHANGES).append(Subjects.RULES).append(Subjects.forPrompt)
-        append("Return only JSON: {\"answers\":[{\"id\":1,\"a\":\"ক\",\"why\":\"\",\"s\":\"math\",\"t\":2,\"v\":false}]}\n\n")
-        for (q in items) {
-            append(q.id).append(". ").append(q.question).append('\n')
-            q.options.forEachIndexed { i, o -> append(Reading.LETTERS[i]).append(") ").append(o).append('\n') }
-            append('\n')
+        append("Return only JSON: {\"answers\":[{\"id\":1,\"why\":\"\",\"a\":\"ক\",\"s\":\"math\",\"t\":2,\"v\":false}]}\n\n")
+        for (q in items) { put(q); append('\n') }
+    }
+    private const val CUSTOM = "Judge spelling questions letter by letter. Where books differ, answer as the Bangla Academy, Bangladeshi school books and the official answer keys do.\n"
+    private fun StringBuilder.put(q: ToSolve) {
+        append(q.id).append(". ").append(q.question).append('\n')
+        q.options.forEachIndexed { i, o -> append(Reading.LETTERS[i]).append(") ").append(o).append('\n') }
+    }
+
+    /** Asks about questions that got different answers. It names them all, but not where each comes from. */
+    fun closerPrompt(items: List<Pair<ToSolve, List<Int?>>>): String = buildString {
+        append("These multiple-choice questions from Bangladeshi job exams got more than one answer from different people, so at least one of them is wrong. Find out what is right.\n")
+        append("Take your time. For each question write \"why\" first: what decides it, and why the other answer that was given is wrong, in two or three short sentences in the language of the question. Only then write \"a\", the letter of the right option. It may also be an option nobody has given, or \"none\" if no option is right.\n")
+        append(CUSTOM)
+        append("Return only JSON: {\"answers\":[{\"id\":1,\"why\":\"\",\"a\":\"ক\"}]}\n\n")
+        for ((q, given) in items) {
+            put(q)
+            append("Answers given: ").append(given.distinct().sortedBy { it ?: 99 }.joinToString(", ") { if (it == null) "none of them" else Reading.LETTERS[it].toString() }).append("\n\n")
         }
     }
 

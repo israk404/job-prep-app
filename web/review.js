@@ -1,14 +1,14 @@
 // The review desk. One question at a time with its picture, or a list to choose many at once.
 import { api } from './phone.js';
 import { locate, cutOut } from './prepare.js';
-import { h, btn, act, ask, say, hush, count, day, LETTERS, KIND, FORM, PARTS, STATE, stateOf, sourceButton, hostOf, cutting, pageView, thumbs, grow, doubtful, differences, pieces, brief, jobCard, busy, plainEnd, field, maker } from './ui.js';
+import { h, btn, act, ask, say, hush, count, day, LETTERS, KIND, FORM, PARTS, STATE, stateOf, sourceButton, hostOf, cutting, pageView, thumbs, grow, doubtful, differences, pieces, brief, jobCard, busy, plainEnd, field, makers } from './ui.js';
 import { askButton, readyApp } from './askai.js';
 import { examField } from './exam.js';
 import { practise } from './practice.js';
 
 const GROUP = { look: 'Look closely', ready: 'Ready to approve' }, OTHER = { old: 'Answers that may be out of date', rejected: 'Rejected' }, MANY = { mcq: 'MCQ', written: 'Written questions', note: 'Notes', word: 'Words' };
 /** Why something needs a look of its own. */
-const WHY_LOOK = { open: 'No AI has checked this yet.', differ: 'The AIs do not agree.', missing: 'Part of it is missing on the page.', none: 'No option seems to be right.', unread: 'Not compared with its picture yet.', word: 'It has a word the phone does not know.', time: 'The answer can change with time.', drawing: 'It needs its drawing.', written: 'Compare it with its picture.', news: 'This comes from the web. Open its source if you are not sure.', problem: 'The second AI found something.' };
+const WHY_LOOK = { open: 'No AI has checked this yet.', differ: 'The AIs do not agree.', missing: 'A part of it was not found.', none: 'No option seems to be right.', unread: 'Not compared with its picture yet.', word: 'It has a word the phone does not know.', time: 'The answer can change with time.', drawing: 'It needs its drawing.', written: 'Compare it with its picture.', news: 'This comes from the web. Open its source if you are not sure.', problem: 'The second AI found something.' };
 let filter = null, exam = null, kind = null, listing = false, at = null, subjects = null, hide = false;
 const chosen = new Set();
 
@@ -34,7 +34,7 @@ export async function review(go, want) {
 }
 
 /** Everything nothing speaks against, with one tap. */
-const together = (q, redo) => h('section.note', h('p', h('b', `These ${q.ids.length.toLocaleString('en')} are clear. `), 'The AIs agree and nothing looks wrong. Approve them together, or look at each one below.'), h('div.actions', btn(`Approve all ${q.ids.length.toLocaleString('en')}`, act(async () => approveMany(q.ids, redo)), 'main')));
+const together = (q, redo) => h('section.note', h('p', h('b', `These ${q.ids.length.toLocaleString('en')} are clear. `), 'Their answers are confirmed and nothing looks wrong. Approve them together, or look at each one below.'), h('div.actions', btn(`Approve all ${q.ids.length.toLocaleString('en')}`, act(async () => approveMany(q.ids, redo)), 'main')));
 /** Questions from older imports, whose pages the phone has read only in part. */
 const compare = (q, redo) => h('section.note', h('p', `${count(q.held.unread, 'question')} not compared with ${q.held.unread === 1 ? 'its' : 'their'} picture yet. The phone can do that itself.`), btn(`Compare ${count(q.pages.length, 'page')} now`, act(async e => { const b = e.currentTarget; let i = 0; for (const p of q.pages) { b.textContent = `Reading page ${++i} of ${q.pages.length}…`; await locate(p.id, p.images).catch(() => {}); } }, redo)));
 async function approveMany(ids, redo) {
@@ -189,7 +189,7 @@ function paper(q, nav) {
     h('div.row.small.soft', h('span', !seen?.title && seen?.exam ? btn('Name this exam', () => askName(seen.exam, () => nav.reload ? nav.reload() : nav.redo()), 'inline') : origin(q, seen), seen?.number != null && `, question ${seen.number}`), pager(nav)),
     q.link && h('div.note', h('p.small', WHY_LOOK.news), sourceButton(q, 'Open ' + hostOf(q))),
     q.made && !q.link && h('p.small.soft', { style: 'margin:0 0 6px' }, h('b', 'Made by AI'), ` ${q.own ? 'from your text' : 'from this page'}. Check the answer and the other options.`), q.why && !['missing', 'word', 'news', time && 'time', q.other && 'differ'].includes(q.why) && h('p.small.state.NEEDS_REVIEW', { style: 'margin:0 0 6px' }, WHY_LOOK[q.why]),
-    q.own || q.link ? null : picture, q.own && h('details.source', h('summary', 'Your text'), h('p', q.own)), time && h('p.note.warn', time), q.status === 'INCOMPLETE' && h('p.note.warn', 'Part of this question is missing on the page. Fill it in from the picture, or reject it.'), other, !other && q.unclear.length > 0 && h('p.small.soft', { style: 'margin:4px 0 0' }, 'Compare the underlined words with the picture.'), words, sheet, opinions,
+    q.own || q.link ? null : picture, q.own && h('details.source', h('summary', 'Your text'), h('p', q.own)), time && h('p.note.warn', time), q.status === 'INCOMPLETE' && h('div.note.warn', h('p', 'A part of this question was not found. ', q.page && q.images ? 'Let the AI read its picture again, or fill it in yourself.' : 'Fill it in yourself, or reject it.'), q.page && q.images > 0 && btn('Read it again', act(() => again([q], nav.redo, 'reading')))), other, !other && q.unclear.length > 0 && h('p.small.soft', { style: 'margin:4px 0 0' }, 'Compare the underlined words with the picture.'), words, sheet, opinions,
     h('hr'), reason, h('hr'), filed,
     q.seen.filter(s => s !== seen && s.title).length > 0 && h('p.small.soft', 'Also asked in ' + q.seen.filter(s => s !== seen && s.title).map(s => s.title).join(', ')),
     q.similar && h('details', h('summary', 'A similar question is in your bank'), h('p', q.similar.text), h('p.soft', q.similar.options.map((o, i) => `${LETTERS[i]}) ${o}`).join('  '))),
@@ -266,7 +266,7 @@ function cardPaper(q, nav) {
 /** What the source and each AI say, side by side. */
 function opinion(q, answer, open) {
   if (q.kind !== 'mcq' || q.link) return {};
-  const says = [q.printed != null && { who: q.made ? 'Maker' : 'Source', option: q.printed === 'none' ? null : +q.printed, none: q.printed === 'none' }, ...q.votes.map(v => ({ who: maker(v.model), option: v.option, none: v.option == null, why: v.reason }))].filter(Boolean);
+  const says = [q.printed != null && { who: q.made ? 'Maker' : 'Source', option: q.printed === 'none' ? null : +q.printed, none: q.printed === 'none' }, ...makers(q.votes).map((who, i) => ({ who, option: q.votes[i].option, none: q.votes[i].option == null, why: q.votes[i].reason }))].filter(Boolean);
   if (!says.length) return { says: q.checked ? [] : [h('span.small.soft', 'The AI has not checked this answer yet.')] };
   const same = says.every(s => s.option === says[0].option && s.none === says[0].none);
   return {
@@ -277,9 +277,9 @@ function opinion(q, answer, open) {
 
 // ---- asking the AI again ----
 
-async function again(cards, redo) {
+async function again(cards, redo, want) {
   const n = cards.length, can = cards.filter(q => q.page && q.images).length;
-  const how = await ask(n === 1 ? 'Ask the AI again' : `Check ${n} questions again`, h('div', h('p', h('b', 'Answer: '), 'the AIs solve it once more and check the explanation.'), can > 0 && h('p', h('b', 'Picture: '), 'a second AI copies the text again from an enlarged picture. Use it when you doubt the spelling.')),
+  const how = want ?? await ask(n === 1 ? 'Ask the AI again' : `Check ${n} questions again`, h('div', h('p', h('b', 'Answer: '), 'the AIs solve it once more and check the explanation.'), can > 0 && h('p', h('b', 'Picture: '), 'a second AI copies the text again from an enlarged picture. Use it when you doubt the spelling.')),
     [['Answer', 'answers', 'main'], can > 0 && ['Picture', 'reading'], can > 0 && ['Both', 'both']].filter(Boolean));
   if (!how) return;
   const ids = cards.map(q => q.id), reading = how !== 'answers';

@@ -55,7 +55,7 @@ class Prep(private val store: Store, private val files: Files, private val pdfs:
             if (t.tries >= TRIES) { fail(t.id, "The phone stopped several times while it worked on this page."); continue }
             undo(t)
             db.run("UPDATE todo SET tries = tries + 1 WHERE id = ?", t.id)
-            return buildJsonObject { put("id", t.id); put("batch", t.batch); put("file", t.file); put("no", t.no); put("kind", f.second); put("name", f.first); put("source", source) }
+            return buildJsonObject { put("id", t.id); put("batch", t.batch); put("file", t.file); put("no", t.no); put("kind", f.second); put("name", f.first); put("source", source); if (db.one("SELECT makes FROM batch WHERE id = ?", t.batch) { it.text(0) } == Kind.WORD) put("together", true) }
         }
     }
 
@@ -87,6 +87,7 @@ class Prep(private val store: Store, private val files: Files, private val pdfs:
 
     /** The original of a photo is only needed until it was cut. */
     private fun after(file: Long) {
+        if (db.count("SELECT COUNT(*) FROM todo WHERE file_id = $file") == 0) store.wantAgain(file, false)
         if (db.count("SELECT COUNT(*) FROM todo WHERE file_id = $file") == 0 && db.one("SELECT kind FROM file WHERE id = ?", file) { it.text(0) } != "pdf") pdfs.delete(original(file))
         count(); ready()
     }

@@ -1,5 +1,6 @@
 // Small helpers shared by all screens.
 import { api, device, onPhone } from './phone.js';
+import { viewer, pagePicture } from './viewer.js';
 
 export const LETTERS = 'কখগঘঙচছজ';
 export const STATE = { VERIFIED: 'Verified', AI_ANSWER: 'AI answer', NEEDS_REVIEW: 'AIs differ', INCOMPLETE: 'Part missing', NO_CORRECT_OPTION: 'No right option', WAITING: 'Not checked yet' };
@@ -58,22 +59,8 @@ export function ask(title, body, buttons) {
 
 /** The whole page a question came from, and the pages next to it in a PDF. A tap makes it larger. */
 export function pageView(q) {
-  const near = [q.before && { page: q.before, images: 1 }, { page: q.page, images: q.images }, q.after && { page: q.after, images: 1 }];
-  let at = 1;
-  const sheet = h('div.columns'), bar = h('div.photobar'), d = h('dialog.photo', { onclose: () => d.remove() }, h('div.roll', sheet), bar), roll = d.firstChild;
-  const show = () => {
-    const p = near[at];
-    sheet.className = 'columns';
-    sheet.replaceChildren(...Array.from({ length: p.images }, (_, i) => h('img', { src: `pictures/p${p.page}_${i}.jpg`, alt: p.images > 1 ? `Part ${i + 1} of the page` : 'The page' })));
-    bar.replaceChildren(...[near.some((x, i) => x && i !== 1) && btn('‹', () => { at--; show(); }, '', { disabled: !near[at - 1], 'aria-label': 'Page before' }), btn('Close', () => d.close(), 'main'), near.some((x, i) => x && i !== 1) && btn('›', () => { at++; show(); }, '', { disabled: !near[at + 1], 'aria-label': 'Page after' })].filter(Boolean));
-    roll.scrollTo(0, 0);
-  };
-  sheet.addEventListener('click', e => {
-    const r = sheet.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
-    sheet.classList.toggle('big');
-    roll.scrollTo(x * sheet.offsetWidth - roll.clientWidth / 2, y * sheet.offsetHeight - roll.clientHeight / 2);
-  });
-  show(); document.body.append(d); d.showModal();
+  const near = [q.before && { page: q.before, images: 1, label: 'Page before' }, { page: q.page, images: q.images, label: 'This page' }, q.after && { page: q.after, images: 1, label: 'Page after' }].filter(Boolean);
+  viewer(near.map(p => ({ label: p.label, make: () => pagePicture(p.page, p.images) })), near.findIndex(p => p.page === q.page));
 }
 export const thumbs = (page, n) => page && n > 0 && h('div.thumbs', Array.from({ length: n }, (_, i) => btn(h('img', { src: `pictures/p${page}_${i}.jpg`, alt: '', loading: 'lazy' }), () => pageView({ page, images: n }), '', { 'aria-label': 'Open the page picture' })));
 
@@ -106,6 +93,11 @@ export const sourceButton = (q, label = 'Open the source') => q.link && btn(labe
 
 /** Which company an AI comes from, by its model's name. */
 export const maker = m => /gemini|google|gemma/i.test(m) ? 'Gemini' : /gpt|openai/i.test(m) ? 'GPT' : /claude|anthropic/i.test(m) ? 'Claude' : m.split('/').pop();
+/** What each answer is signed with. Two AIs of one company are told apart, and the same one asked twice by its second look. */
+export const makers = votes => votes.map((v, i) => {
+  const m = maker(v.model), twins = votes.some(o => o.model !== v.model && maker(o.model) === m);
+  return (!twins ? m : m === 'Gemini' ? m + (/lite/i.test(v.model) ? ' Lite' : /pro/i.test(v.model) ? ' Pro' : ' Flash') : v.model.split('/').pop()) + (votes.slice(0, i).some(o => o.model === v.model) ? ', second look' : '');
+});
 export const list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
 
 export const field = (label, input) => h('label', label, input);

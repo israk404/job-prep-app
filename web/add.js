@@ -3,7 +3,8 @@ import { api, device, base64, onPhone } from './phone.js';
 import { sha256, thumb } from './prepare.js';
 import { openPdf } from './pdf.js';
 import { examField } from './exam.js';
-import { h, btn, act, ask, say, count, money, day, field, filePicker, jobCard, busy, grow } from './ui.js';
+import { viewer, image } from './viewer.js';
+import { h, btn, act, ask, say, count, money, day, field, filePicker, jobCard, busy, grow, pageView } from './ui.js';
 
 let goTo = () => {};
 let getting = null;      // a PDF that is being taken over right now
@@ -155,14 +156,25 @@ function photosPage() {
   more.setAttribute('aria-label', 'More photos');
   const form = wishForm({
     source: 'photo', key: 'photo', size: () => ({ pages: photos.length, questions: photos.length * 20, images: photos.length * 2 }),
-    begin: async w => { for (const p of photos) await p.saving.catch(() => store(p)); await api('add', { ...w, items: photos.map(p => ({ file: p.id })) }); photos.forEach(p => URL.revokeObjectURL(p.picture)); photos = []; }
+    begin: async w => { for (const p of photos) await p.saving.catch(() => store(p)); await api('add', { ...w, items: photos.map(p => ({ file: p.id, anyway: !!p.known })) }); photos.forEach(p => URL.revokeObjectURL(p.picture)); photos = []; }
   });
+  const takeOut = p => { photos = photos.filter(x => x !== p); if (photos.length) { draw(); form.update(); } else location.hash = 'add'; };
+  const large = () => photos.map((p, i) => ({ label: `${i + 1} of ${photos.length}`, make: () => original(p) }));
+  const open = p => {
+    const v = viewer(large(), photos.indexOf(p), { foot: i => btn('Take out', () => { takeOut(photos[i]); v.show(large(), i); }) });
+  };
   const draw = () => {
     title.textContent = count(photos.length, 'photo');
-    strip.replaceChildren(...photos.map(p => h('div', h('img', { src: p.picture, alt: p.name }), btn('✕', () => { photos = photos.filter(x => x !== p); if (!photos.length) return location.hash = 'add'; draw(); form.update(); }, '', { 'aria-label': `Take out ${p.name}` }))), more);
+    strip.replaceChildren(...photos.map(p => h('div', h('img', { src: p.picture, alt: `Open ${p.name}`, role: 'button', tabIndex: 0, onclick: () => open(p), onkeydown: e => { if (e.key === 'Enter') open(p); } }), btn('✕', () => takeOut(p), '', { 'aria-label': `Take out ${p.name}` }))), more);
   };
   draw();
-  return [back(), title, strip, form.view];
+  return [back(), title, strip, h('p.small.soft', 'Tap a photo to see it large.'), form.view];
+}
+/** The photo itself: from the file as long as it is copied, then from the app's own copy. */
+async function original(p) {
+  if (!p.file) return image(`papers/${p.id}.img`, p.name);
+  const url = URL.createObjectURL(p.file);
+  try { return await image(url, p.name); } finally { URL.revokeObjectURL(url); }
 }
 
 // ---- a text ----
@@ -271,8 +283,16 @@ export async function pdf(go, id) {
   from.addEventListener('input', range); to.addEventListener('input', range);
   const LOOK = { d: 'done', w: 'waiting', q: 'waiting', f: 'failed', o: 'out', e: 'out', '-': '' }, SAY = { d: 'done', w: 'left out, you may have it', q: 'waiting to be read', f: 'could not be read', o: 'left out', e: 'empty', '-': 'not read yet' };
   map.append(...marks.map((m, i) => btn(String(i + 1), () => { chosen.has(i + 1) ? chosen.delete(i + 1) : chosen.add(i + 1); update(null); }, LOOK[m], { 'aria-label': `Page ${i + 1}, ${SAY[m]}` })));
+  /** Every page of the PDF in large, beginning with the first that is chosen. Each can be taken or left out there. */
+  const open = () => {
+    const views = marks.map((m, i) => ({ label: `Page ${i + 1}`, make: async () => (await docOf(p.id)).draw(i + 1, 1400) }));
+    viewer(views, (pages()[0] ?? left[0] ?? 1) - 1, {
+      foot: i => { const c = h('input', { type: 'checkbox', checked: chosen.has(i + 1), onchange: () => { c.checked ? chosen.add(i + 1) : chosen.delete(i + 1); } }); return h('label.tick', c, h('span', 'Read this page', LOOK[marks[i]] && h('span.small', ` (${SAY[marks[i]]})`))); },
+      closed: () => update(null)
+    });
+  };
   update(left.length ? all ? 0 : sizes.includes(part) ? part : sizes[0] : null);
-  return [head, left.length > 0 && [h('h2', 'Which pages now?'), sizes.length > 1 && seg], h('div', sum, guess),
+  return [head, left.length > 0 && [h('h2', 'Which pages now?'), sizes.length > 1 && seg], h('div', h('div.row', sum, btn('See the pages', open, 'plain')), guess),
     h('details', { open: !left.length }, h('summary', 'Choose the pages yourself'), h('div.two', field('From page', from), field('To page', to)), h('p.small.soft', { style: 'margin-top:14px' }, 'Or tap single pages. Dark: done. Dashed: left out or empty.'), map),
     form.view,
     left.length > 0 && btn('I do not need the other pages', act(async () => { if (await ask('Finish this PDF?', `The other ${count(left.length, 'page')} will not be asked for again. What was read stays in the app.`, [['Finish it', 'yes', 'main'], ['Cancel', '']]) !== 'yes') return; await api('pdfForget', { id: p.id }); if (held.id === p.id) hold(null, null); location.hash = 'add'; }), 'plain quiet')];
@@ -316,7 +336,7 @@ function waitingView(plan, restart, redo) {
   const rows = plan.pages.map(p => {
     const m = p.match, fresh = !m && !p.empty, c = h('input', { type: 'checkbox', checked: fresh, onchange: update }); boxes.set(p.id, c);
     const why = fresh ? `New, about ${count(p.questions, 'question')}` : !m ? 'Almost no text' : m.twin ? 'The same page is in this list already' : (m.known ? `${m.known} of about ${Math.max(m.known, p.questions)} questions are in your bank` : m.same ? 'Same page' : 'Looks like a page you have') + (m.where && m.where !== p.file ? `, ${m.where}` : '');
-    return h('label.sheetline', p.images ? h('img', { src: `pictures/p${p.id}_0.jpg`, alt: '', loading: 'lazy' }) : h('span.noimg'), h('span.grow', h('span', pageName(/\.pdf$/i.test(p.file) || p.no > 1 ? { name: p.file, no: p.no } : { name: p.file }) + (several(p) ? p.part ? ', right side' : ', left side' : '')), h('br'), h('span.small.soft', why)), c);
+    return h('label.sheetline', p.images ? h('img', { src: `pictures/p${p.id}_0.jpg`, alt: 'See this page', loading: 'lazy', onclick: e => { e.preventDefault(); pageView({ page: p.id, images: p.images }); } }) : h('span.noimg'), h('span.grow', h('span', pageName(/\.pdf$/i.test(p.file) || p.no > 1 ? { name: p.file, no: p.no } : { name: p.file }) + (several(p) ? p.part ? ', right side' : ', left side' : '')), h('br'), h('span.small.soft', why)), c);
   });
   update();
   const news = plan.pages.some(p => !p.match && !p.empty);

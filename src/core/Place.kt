@@ -55,6 +55,16 @@ object Place {
         else -> listOf(Spot(before.image, before.y1, after.y0, minOf(before.x0, after.x0), maxOf(before.x1, after.x1)))
     }
 
+    /** A question with everything below it until the next of [all] begins, also at the top of the next column. */
+    fun reaching(spots: List<Spot>, all: Collection<List<Spot>>): List<Spot> {
+        val s = spots.lastOrNull() ?: return spots
+        fun next(image: Int, below: Double) = all.mapNotNull { it.firstOrNull() }.filter { it.image == image && it.y0 > below }.minOfOrNull { it.y0 }
+        val end = next(s.image, s.y0 + 0.004)
+        val out = spots.dropLast(1) + Spot(s.image, s.y0, maxOf(s.y1, end ?: minOf(1.0, s.y1 + 0.25)))
+        val top = if (end == null && s.y1 > 0.8) next(s.image + 1, -1.0)?.takeIf { it > 0.02 } else null
+        return if (top == null) out else out + Spot(s.image + 1, 0.0, minOf(top, 0.25))
+    }
+
     private fun best(wanted: Set<Int>, lines: List<Line>): Pair<Spot, Set<Int>>? {
         var top: Triple<Double, Int, Int>? = null
         val grams = lines.map { BanglaText.grams(it.text, 3) }
