@@ -2,7 +2,7 @@
 
 A personal Android app for preparing for Bangladesh government job exams. It turns photos, screenshots and PDFs of question papers into a checked question bank that stays on the phone.
 
-## What it does (0.6)
+## What it does (0.7)
 
 - **Add** photos, screenshots, PDFs or any text. The person says what it becomes (MCQ, written questions, notes, words), chooses the exam and year, may limit the question numbers, and can tell the AI what to skip. What was left out is listed and can be brought back.
 - **Work in the background.** After Start the app can be closed. The phone cuts and reads the pages itself, compares them with the bank, and leaves out what is already there before any AI is paid. The AI reads and checks side by side with it. The work survives a lost connection, a daily limit, a restart of the phone and the app being stopped, and a notice says when something waits.
@@ -21,6 +21,9 @@ A personal Android app for preparing for Bangladesh government job exams. It tur
 - **Answers that change with time**, such as office holders, are marked and come back for a look.
 - **Daily sheet**, streak with spare days, short comeback days, daily test and model tests.
 - **Progress**, reminders, pop-up questions after a missed goal, and a home screen widget with one missed question.
+- **Rules.** Apps the person has chosen, such as Facebook or a game, open only after a few right answers, and then for some minutes. The price rises with every opening and falls to one question when the day's sheet is full. Games can stay closed until then, all chosen apps can be closed at night, and own milestones (one time, every day, on chosen days) can close or open them. There is always a "No" button and two short emergencies a day. Calls, SMS, the camera, the settings and money apps are never closed.
+- **Study alarm** that stops after three right answers, strict pop-ups after a missed day, a missed question on the lock screen, and a weekly page with the time for study next to the time in the chosen apps.
+- **Strong lock**, only if the person wants it: a tiny app of its own, set up once with a PC as the phone's device owner. While it is on, Job Prep cannot be removed or stopped, and a rule becomes easier only after 24 hours. It always ends by itself (the first one after a day), can be left with 24 hours to wait, or at once with the PC, and it opens everything if Job Prep has trouble. It does not block a factory reset, USB debugging or other installations.
 - **Two separate databases**: the questions, and the person's progress. Either can be restored alone.
 - **Backups** after every import and once a day, in the app and in Download/Job Prep. One button hands a backup to Google Drive's own save screen, without any API. Android may also keep the newest one in the person's Google account. Keys are never in a backup.
 - **AI models that stay up to date.** The app writes a prompt with its present list; Claude or another AI answers with a JSON; the app checks every model with its company, lets new readers copy a small Bangla test, and shows old and new before anything changes.
@@ -32,8 +35,9 @@ A personal Android app for preparing for Bangladesh government job exams. It tur
 | `src/core` | All rules and storage, in plain Kotlin. Runs on the phone and on a computer. |
 | `web` | The screens, and `work.html`, the page that nobody sees and that gets photos and PDF pages ready. |
 | `android` | The Android shell: database, locked keys, file access, background work. |
+| `lock` | The strong lock: a small Android app without any library, and the files for the PC that set it up and remove it. |
 | `data` | A list of Bangla words from the Bangla data of [Tesseract](https://github.com/tesseract-ocr/tessdata) (Apache License 2.0). It helps to notice misread letters. |
-| `dev` | Runs the real app in a computer's browser. |
+| `dev` | Runs the real app in a computer's browser. `dev/phone` plays scenes with the phone's own code on a pretend phone. |
 | `test` | Tests, with a pretend AI. |
 
 ## Build
@@ -42,5 +46,7 @@ A personal Android app for preparing for Bangladesh government job exams. It tur
 
     ./build.sh test
     ./build.sh apk
+    ./build.sh lock      # the strong lock and its files for the PC
+    ./build.sh play      # after both: the gate, the alarm and the lock on a pretend phone
 
 Never put AI keys, the signing key, book pages or question data in this repository. It is public.

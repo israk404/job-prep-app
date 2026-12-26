@@ -1,0 +1,2 @@
+package android.media;
+public class MediaPlayer { public static MediaPlayer now; public static float volume; public void setAudioAttributes(AudioAttributes a) { } public void setDataSource(android.content.Context c, android.net.Uri u) { } public void setLooping(boolean b) { } public void setVolume(float a, float b) { volume = a; } public void prepare() { } public void start() { now = this; } public void stop() { now = null; } public void release() { } }

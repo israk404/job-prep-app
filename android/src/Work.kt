@@ -215,10 +215,11 @@ class WorkService : Service() {
 
 /** Notices, on every Android from 8 on. */
 object Notices {
-    /** The classes behind this are newer than what this app is compiled with. */
-    fun builder(c: Context, channel: String, name: String, importance: Int): Notification.Builder {
-        val manager = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        NotificationManager::class.java.getMethod("createNotificationChannel", NotificationChannel::class.java).invoke(manager, NotificationChannel(channel, name, importance))
+    /** The classes behind this are newer than what this app is compiled with. [silent]: without a sound of its own, and readable on the lock screen. */
+    fun builder(c: Context, channel: String, name: String, importance: Int, silent: Boolean = false): Notification.Builder {
+        val manager = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager; val kind = NotificationChannel(channel, name, importance)
+        if (silent) { kind.setSound(null, null); kind.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC); kind.setShowBadge(false) }
+        NotificationManager::class.java.getMethod("createNotificationChannel", NotificationChannel::class.java).invoke(manager, kind)
         return Notification.Builder::class.java.getConstructor(Context::class.java, String::class.java).newInstance(c, channel) as Notification.Builder
     }
 }

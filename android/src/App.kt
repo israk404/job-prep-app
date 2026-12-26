@@ -14,6 +14,7 @@ import com.israk.jobprep.core.Ai
 import com.israk.jobprep.core.Api
 import com.israk.jobprep.core.Diary
 import com.israk.jobprep.core.Keeper
+import com.israk.jobprep.core.Round
 import com.israk.jobprep.core.Schema
 import com.israk.jobprep.core.Store
 import com.israk.jobprep.core.WorkNotice
@@ -35,6 +36,12 @@ class App : Application() {
     val diary by lazy { Diary(File(filesDir, "diary.txt")) }
     /** True while the app itself is on the screen. */
     @Volatile var inFront = false
+    /** True while the gate or the alarm asks something. */
+    @Volatile var asking = false
+    /** The questions at the gate that are not finished yet. */
+    @Volatile var round: Round? = null
+    /** The app closed by itself several times, so for some hours it closes nothing. */
+    val excused get() = settings.getLong("open.until", 0) > System.currentTimeMillis()
 
     /** The folder the person chose for copies of the backups. Without one they go to Download, Job Prep. */
     var folder: Uri?
@@ -60,7 +67,7 @@ class App : Application() {
             val keys = LockedKeys(this)
             val keeper = Keeper(store, PhoneFolder(File(filesDir, "backups")), { folder?.let { ChosenFolder(this, it) } ?: if (Build.VERSION.SDK_INT >= 29) DownloadShelf(this) else null }, PhoneFolder(File(filesDir, "cloud")))
             keeper.rescue(db.lost)?.let { store.set("notice", it) }
-            return Api(store, Ai(db, keys, now), keys, pictures, papers, keeper, Words { assets.open("words.txt").bufferedReader().useLines { it.toList() } }, busy = ::working)
+            return Api(store, Ai(db, keys, now), keys, pictures, papers, keeper, Words { assets.open("words.txt").bufferedReader().useLines { it.toList() } }, busy = ::working).also { it.gate.locked = Strong.last(this) }
         } catch (e: SQLiteException) { db.close(); throw e }
     }
 
@@ -72,10 +79,17 @@ class App : Application() {
         val usual = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             try { val w = StringWriter(); e.printStackTrace(PrintWriter(w)); crash.writeText(w.toString().take(6000)) } catch (x: Throwable) { }
-            diary.add("closed by a mistake: $e")
+            diary.add("closed by a mistake: $e"); try { fell() } catch (x: Throwable) { }
             usual?.uncaughtException(t, e)
         }
         background { diary.add("app started" + ending()) }
+    }
+
+    /** Three times within ten minutes: a mistake of this app must not keep anything closed. */
+    private fun fell() {
+        val now = System.currentTimeMillis(); val all = settings.getString("falls", null).orEmpty().split(",").mapNotNull { it.toLongOrNull() }.filter { now - it in 0..600_000 } + now
+        settings.edit().putString("falls", all.joinToString(",")).apply { if (all.size >= 3) putLong("open.until", now + 12 * 3_600_000L) }.commit()
+        if (all.size >= 3) Strong.broken(this)
     }
 
     /** Why the app was ended the last time. Android tells this from version 11 on. */

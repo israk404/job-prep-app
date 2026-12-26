@@ -1,0 +1,2 @@
+package android.os;
+public class Handler { public Handler(Looper l) { } public final boolean post(Runnable r) { sim.Sim.post(this, r, 0); return true; } public final boolean postDelayed(Runnable r, long ms) { sim.Sim.post(this, r, ms); return true; } public final void removeCallbacks(Runnable r) { sim.Sim.drop(this, r); } public final void removeCallbacksAndMessages(Object t) { sim.Sim.drop(this, null); } }

@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="ground">#171219</color>
     <color name="paper">#221B25</color>
     <color name="ink">#F2EBF3</color>
     <color name="soft">#B0A3B5</color>
     <color name="rule">#46323F</color>
     <color name="accent">#F283B6</color>
     <color name="good">#6FCF9A</color>
+    <color name="bad">#FF9C94</color>
 </resources>

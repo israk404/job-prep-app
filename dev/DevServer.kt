@@ -79,13 +79,13 @@ fun app(dir: File, ai: String?, now: () -> Instant = { Instant.now() }, keys: Ke
 /** Runs the real app in a computer's browser: DevServer <data folder> <web folder> <port> [address of a pretend AI] */
 fun main(a: Array<String>) {
     val dir = File(a[0]); val web = File(a[1]); 
-    // For trying out weeks of use: clock.txt holds how many days (or fractions) the clock is ahead.
+    // For trying out weeks of use: clock.txt holds how many days (or fractions) the clock is ahead. While there is a file locked.txt, the strong lock is on.
     val clock = File(dir, "clock.txt")
     val api = app(dir, a.getOrNull(3), { Instant.now().plusSeconds(((clock.takeIf { it.isFile }?.readText()?.trim()?.toDoubleOrNull() ?: 0.0) * 86400).toLong()) }, FileKeys(File(dir.also { it.mkdirs() }, "keys.properties")))
     val s = HttpServer.create(InetSocketAddress("127.0.0.1", a[2].toInt()), 0)
     s.executor = Executors.newFixedThreadPool(8)
     fun HttpExchange.send(code: Int, type: String, b: ByteArray) { responseHeaders.add("Content-Type", type); responseHeaders.add("Cache-Control", "no-store"); sendResponseHeaders(code, if (b.isEmpty()) -1 else b.size.toLong()); responseBody.use { it.write(b) } }
-    s.createContext("/api/") { x -> x.send(200, "application/json", api.answer(x.requestURI.path.removePrefix("/api/"), x.requestBody.readBytes().toString(Charsets.UTF_8)).toByteArray()) }
+    s.createContext("/api/") { x -> api.gate.locked = File(dir, "locked.txt").isFile; x.send(200, "application/json", api.answer(x.requestURI.path.removePrefix("/api/"), x.requestBody.readBytes().toString(Charsets.UTF_8)).toByteArray()) }
     s.createContext("/pictures/") { x -> File(dir, "pictures/" + File(x.requestURI.path).name).let { if (it.isFile) x.send(200, "image/jpeg", it.readBytes()) else x.send(404, "text/plain", ByteArray(0)) } }
     s.createContext("/papers/") { x -> File(dir, "papers/" + File(x.requestURI.path).name).let { if (it.isFile) x.send(200, if (it.extension == "pdf") "application/pdf" else "application/octet-stream", it.readBytes()) else x.send(404, "text/plain", ByteArray(0)) } }
     s.createContext("/") { x ->

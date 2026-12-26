@@ -1,5 +1,5 @@
 // The short daily test and full model tests.
-import { api } from './phone.js';
+import { api, device } from './phone.js';
 import { h, btn, act, ask, say, count, day, LETTERS, longOptions, cutting, field } from './ui.js';
 import { readyApp } from './askai.js';
 import { helpRow } from './help.js';
@@ -11,6 +11,7 @@ async function run(wait) {
   const [t] = await Promise.all([wait, readyApp()]);
   if (t.finished) return result(t);
   document.body.classList.add('focus');
+  if (t.kind === 'model') examRoom();
   const items = t.items, off = Date.now() - t.now, end = t.minutes ? t.created + t.minutes * 60000 : null;
   const clock = h('b.num'), left = h('span.small.soft.num'), box = h('div'), foot = h('div.decide');
   const open = () => items.filter(i => i.chosen == null).length;
@@ -18,7 +19,7 @@ async function run(wait) {
   const finish = act(async () => {
     const n = open();
     if (n && end !== 0 && !finish.forced && await ask(`${count(n, 'question')} without an answer`, 'Unanswered questions give no marks and lose none.', [['Finish anyway', 'yes', 'main'], ['Go on', '']]) !== 'yes') return;
-    const r = await api('testFinish', { id: t.id }); document.body.classList.remove('focus');
+    const r = await api('testFinish', { id: t.id }); document.body.classList.remove('focus'); device('room', { on: false });
     if (location.hash === '#daily') location.replace('#test/' + r.id); else dispatchEvent(new Event('hashchange'));
   });
   if (end) {
@@ -46,6 +47,15 @@ async function run(wait) {
   foot.append(btn('All questions', map), btn('Finish', finish, 'main'));
   const stop = async () => { if (t.kind === 'daily' || await ask('Leave the test?', end ? 'The clock keeps running. You can come back until the time is up.' : 'Your answers are kept.', [['Leave', 'yes'], ['Stay', '', 'main']]) === 'yes') location.hash = t.kind === 'daily' ? 'today' : 'tests'; };
   return [h('div.row.testtop', btn('✕', stop, 'plain', { 'aria-label': 'Leave the test' }), h('div', h('b', t.title), h('br'), left), clock), box, foot];
+}
+
+/** With the strong lock the phone can show only the test, until it is finished or left. */
+async function examRoom() {
+  const { rules } = await api('rules'), here = location.hash;
+  if (!rules.room || !await device('room', { on: true })) return;
+  say('Exam room: the phone shows only this test. Calls still come through.');
+  const left = () => { if (location.hash !== here) { removeEventListener('hashchange', left); device('room', { on: false }); } };
+  addEventListener('hashchange', left);
 }
 
 function result(t) {

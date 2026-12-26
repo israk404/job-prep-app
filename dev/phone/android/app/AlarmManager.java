@@ -1,0 +1,2 @@
+package android.app;
+public class AlarmManager { public static final int RTC_WAKEUP = 0; public static final class AlarmClockInfo { final long at; public AlarmClockInfo(long t, PendingIntent p) { at = t; } } public void setAlarmClock(AlarmClockInfo i, PendingIntent p) { sim.Sim.alarms.size(); Al.set(p, i.at); } public void setAndAllowWhileIdle(int t, long at, PendingIntent p) { Al.set(p, at); } public void cancel(PendingIntent p) { Al.cancel(p); } }

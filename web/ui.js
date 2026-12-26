@@ -20,7 +20,7 @@ export const btn = (label, onclick, cls = '', more = {}) => h('button' + (cls ? 
 export const count = (n, one, many = one + 's') => `${n.toLocaleString('en')} ${n === 1 ? one : many}`;
 export const money = x => x > 0 && x < .01 ? 'less than $0.01' : '$' + x.toFixed(2);
 export const day = t => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-export const when = t => { const s = new Date(t).toLocaleTimeString('en', { hour: 'numeric', minute: '2-digit' }); return new Date(t).toDateString() === new Date().toDateString() ? 'today, ' + s : day(t) + ', ' + s; };
+export const when = t => { const s = new Date(t).toLocaleTimeString('en', { hour: 'numeric', minute: '2-digit' }); const off = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toDateString() === new Date(t).toDateString(); }; return (off(0) ? 'today' : off(1) ? 'tomorrow' : off(-1) ? 'yesterday' : day(t)) + ', ' + s; };
 /** Days are numbered from 1970, as in the app's own code. */
 export const dateOf = n => new Date(n * 86400000);
 export const inDays = n => n <= 0 ? 'today' : n === 1 ? 'tomorrow' : n < 30 ? `in ${n} days` : n < 365 ? `in ${Math.round(n / 30.4)} ${Math.round(n / 30.4) === 1 ? 'month' : 'months'}` : `in ${(n / 365).toFixed(1).replace('.0', '')} years`;

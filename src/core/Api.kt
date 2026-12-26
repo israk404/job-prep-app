@@ -45,17 +45,22 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         "again" -> again(a)
         "verify" -> job.verify(a.id()).let { v -> buildJsonObject { put("same", v.same); put("stored", v.stored); putJsonArray("votes") { v.votes.forEach { (m, o, why) -> addJsonObject { put("model", m); put("option", o); put("reason", why) } } }; put("left", desk.waiting()) } }
         "session" -> buildJsonArray { study.session(a.str("kind"), a["size"].int() ?: 10, a["subject"].text(), a["topic"].text()).forEach { add(shown(it)) } }
-        "answer" -> study.answer(a.id(), a["chosen"].int(), a["feel"].text(), a["ms"].text()?.toDoubleOrNull()?.toLong() ?: 0, a["mode"].text() ?: "session").let { o -> val p = study.markDay(); buildJsonObject { put("days", o.days); put("mode", o.mode); put("answer", o.answerId); put("stubborn", o.stubborn); put("complete", p.complete); put("left", p.left); put("work", p.work) } }
+        "answer" -> study.answer(a.id(), a["chosen"].int(), a["feel"].text(), a["ms"].text()?.toDoubleOrNull()?.toLong() ?: 0, a["mode"].text() ?: "session").let { o -> val p = study.markDay(); buildJsonObject { put("days", o.days); put("mode", o.mode); put("answer", o.answerId); put("stubborn", o.stubborn); put("complete", p.complete); put("left", p.left); put("work", p.work); putJsonArray("reached") { gate.settle(p).forEach { add(it) } } } }
         "undoAnswer" -> JsonPrimitive(study.undoAnswer(a.str("answer").toLong()))
         "hold" -> { study.hold(a.id(), a["on"].yes()); JsonNull }
         "more" -> more(a.id())
         "pauseDays" -> { study.pause(a.num("days")); JsonNull }
+        // rules
+        "rules" -> gate.state()
+        "rule" -> JsonPrimitive(gate.change(a))
+        "ruleForget" -> { gate.forget(a.num("i")); JsonNull }
+        "report" -> gate.report()
         // tests
         "testDaily" -> test(tests.daily())
         "testModel" -> test(tests.model(a))
         "testOpen" -> test(a["id"].text()?.toLongOrNull() ?: tests.openOne("model") ?: throw Refused("No test is open."))
         "testMark" -> { tests.mark(a.id(), a.num("position"), a["chosen"].int(), a["flag"].yes()); JsonNull }
-        "testFinish" -> { tests.finish(a.id()); test(a.id()) }
+        "testFinish" -> { tests.finish(a.id()); JsonObject(test(a.id()) + ("reached" to JsonArray(gate.settle().map(::JsonPrimitive)))) }
         "testDrop" -> { tests.drop(a.id()); JsonNull }
         "testChoices" -> testChoices(a["made"].yes())
         "progress" -> progress()
@@ -126,7 +131,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
         "unnamed" -> unnamed()
         "nameExam" -> nameExam(a)
         "settings" -> settings()
-        "set" -> { setOne(a); settings() }
+        "set" -> setOne(a).let { at -> JsonObject(settings() + ("later" to JsonPrimitive(at))) }
         "importKeys" -> importKeys(a.str("text"))
         "setKey" -> { if (ai.data.company(a.str("provider")) == null) throw Refused("Unknown company."); keys.set(a.str("provider"), a["key"].text()?.trim()?.ifEmpty { null }); settings() }
         "backups" -> buildJsonArray { keeper.list().forEach { addJsonObject { put("name", it.name); put("time", it.time.toEpochMilli()); put("questions", it.questions) } } }
@@ -293,6 +298,7 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
 
     private val adding = Adding(store, ai, prep)
     val topics = Topics(store, study, adding)
+    val gate = Gate(store, study, topics)
     private val similar = Similar(store, ai)
     private val news = News(store)
 
@@ -590,15 +596,19 @@ class Api(val store: Store, private val ai: Ai, private val keys: KeyBox, privat
     }
     @Volatile var lastStreak: StreakState? = null; private set
 
-    private fun setOne(a: JsonObject) {
+    /** Returns when the change starts, if the strong lock holds it for a day. */
+    private fun setOne(a: JsonObject): Long? {
         val name = a.str("name"); val value = a["value"].text()?.trim()
+        fun guarded(v: String) = gate.change(buildJsonObject { put("f", name); put("v", v) })
         when {
-            name in setOf("goal.new", "goal.test", "goal.cap", "goal.desk") -> store.set(name, (value?.toIntOrNull()?.takeIf { it in 0..300 } ?: throw Refused("Write a number.")).toString())
-            name in setOf("exam.name", "exam.date", "remind.time", "remind.on", "pop.on", "pop.from", "pop.to", "review.hide", "start.done", "ask.app", "ask.told", "mark.told", "seen.version", "listen.rate", "listen.gap") -> store.set(name, value?.ifEmpty { null })
+            name.startsWith("goal.") && name in Gate.OUTSIDE -> return guarded((value?.toIntOrNull()?.takeIf { it in 0..300 } ?: throw Refused("Write a number.")).toString())
+            name == "pop.on" -> return guarded(value.orEmpty())
+            name in setOf("exam.name", "exam.date", "remind.time", "remind.on", "pop.from", "pop.to", "review.hide", "start.done", "ask.app", "ask.told", "mark.told", "seen.version", "listen.rate", "listen.gap") -> store.set(name, value?.ifEmpty { null })
             name == "limit" -> store.set(name, (value?.toDoubleOrNull()?.takeIf { it >= 0 } ?: throw Refused("Write the limit as a number.")).toString())
             name.startsWith("model.") && Role.entries.any { name == "model.$it" } -> store.set(name, value?.ifEmpty { null }?.also { m -> Model.of(m)?.takeIf { ai.data.company(it.provider) != null } ?: throw Refused("Choose a company and write the model’s name.") })
             else -> throw Refused("Unknown setting.")
         }
+        return null
     }
 
     /** One key per provider. When a list is given, only the first is used, because Google's terms forbid getting round its limits with many keys. */

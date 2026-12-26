@@ -14,13 +14,14 @@ import { news } from './news.js';
 import { listen } from './listen.js';
 import { progress } from './progress.js';
 import { settings } from './settings.js';
+import { rules, report } from './rules.js';
 import { features } from './features.js';
 
 const screen = document.getElementById('screen'), tabs = document.getElementById('tabs');
 const ICON = { today: 'M5 4h14v16H5zM8.5 9h7M8.5 13h7M8.5 17h4', review: 'M4 12.5l5 5L20 6.5', add: 'M12 5v14M5 12h14', bank: 'M4 6h16M4 12h16M4 18h16', progress: 'M5 20V11M12 20V5M19 20v-6' };
 const TABS = { today: 'Today', review: 'Review', add: 'Add', bank: 'Questions', progress: 'Progress' };
-const SCREENS = { today, learn, daily, test, tests, review, add, pdf, bank, folder, subject, topic, week, mistakes, written, write, paper, news, listen, q: question, progress, settings, features, names };
-const TAB = { learn: 'today', daily: 'today', test: 'today', tests: 'today', settings: 'today', features: 'today', pdf: 'add', names: 'review', folder: 'bank', subject: 'bank', topic: 'bank', q: 'bank', week: 'today', mistakes: 'today', written: 'today', write: 'today', paper: 'today', listen: 'today', news: 'add' };
+const SCREENS = { today, learn, daily, test, tests, review, add, pdf, bank, folder, subject, topic, week, mistakes, written, write, paper, news, listen, q: question, progress, settings, rules, report, features, names };
+const TAB = { learn: 'today', daily: 'today', test: 'today', tests: 'today', settings: 'today', features: 'today', pdf: 'add', names: 'review', folder: 'bank', subject: 'bank', topic: 'bank', q: 'bank', week: 'today', mistakes: 'today', written: 'today', write: 'today', paper: 'today', listen: 'today', news: 'add', rules: 'today', report: 'today' };
 let badge = 0, shown = 0, tab = 'today';
 
 function drawTabs(now) {
@@ -72,7 +73,7 @@ window.phoneOpen = to => { if (location.hash === '#' + to) go(); else location.h
 window.phoneBackAgain = () => {
   const [id, page] = here();
   // Not where something may be half done, such as pasting a key or Claude's answer.
-  if ((['today', 'progress'].includes(id) || id === 'settings' && !['ai', 'aiupdate'].includes(page)) && !document.querySelector('dialog[open]')) go(true);
+  if ((['today', 'progress', 'report'].includes(id) || id === 'rules' && (!page || page === 'lock') || id === 'settings' && !['ai', 'aiupdate'].includes(page)) && !document.querySelector('dialog[open]')) go(true);
 };
 /** Android's back button. Returns false when the app should close. */
 window.phoneBack = () => {
@@ -81,10 +82,12 @@ window.phoneBack = () => {
   const [id, ...rest] = here();
   if (id === 'today') return false;
   if (id === 'learn') { leaveTo(homeOf(...rest)); return true; }
-  if (id === 'write' || id === 'paper') { const cross = document.querySelector('.roundtop button, .testtop button'); cross ? cross.click() : leaveTo('written'); return true; }
+  if (id === 'rules' || id === 'report') { location.hash = rest.length || id === 'report' ? 'rules' : 'today'; return true; }
+  if (id === 'write' || id === 'paper' || ['daily', 'test'].includes(id) && document.querySelector('.testtop')) { const cross = document.querySelector('.roundtop button, .testtop button'); cross ? cross.click() : leaveTo('written'); return true; }
   if (TABS[id] && !(id === 'add' && here()[1]) || ['daily', 'test', 'tests', 'week', 'mistakes', 'written'].includes(id) || id === 'settings' && !here()[1]) location.hash = 'today'; else if (id === 'settings') location.hash = here()[1] === 'aiupdate' ? 'settings/ai' : 'settings'; else if (id === 'pdf' || id === 'add') location.hash = 'add'; else history.back();
   return true;
 };
+addEventListener('reached', e => setTimeout(() => say(`Milestone reached: ${e.detail.join(', ')}`), 700));
 addEventListener('unhandledrejection', e => say(e.reason?.message ?? 'Something went wrong'));
 await go();
 device('refresh');

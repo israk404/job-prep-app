@@ -1,6 +1,7 @@
 package com.israk.jobprep
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -15,9 +16,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -55,6 +59,9 @@ class MainActivity : Activity() {
     private var away = false
     private var goingTo: String? = null       // the screen a reminder or the widget asked for
     private val trouble = StringBuilder()
+    /** The exam room: during a model test the phone shows only this app and calls. */
+    private var room = false
+    private val main = Handler(Looper.getMainLooper())
 
     private companion object {
         const val PICK = 1; const val SHOOT = 2; const val FOLDER = 3; const val COPY = 4; const val SENT = 5
@@ -90,6 +97,8 @@ class MainActivity : Activity() {
         app.lastCrash()?.let { report(if (it.startsWith("In the background")) "Something in the background failed" else "Job Prep closed by itself last time", it) }
         web.postDelayed({ if (!ready && !isFinishing) report("The screens did not open", "Android System WebView: ${webViewVersion()}\n$trouble") }, 15_000)
         receive(intent); follow(intent)
+        // If the phone closed the app during a test, the exam room must not stay shut.
+        room(false)
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receive(intent); follow(intent) }
@@ -111,7 +120,7 @@ class MainActivity : Activity() {
         super.onStart()
         app.inFront = true; app.diary.add("app on the screen")
         Nudger.quiet(app)
-        workers.execute { try { app.resume() } catch (e: Exception) { app.note(e) } }
+        workers.execute { try { app.resume(); Guard.refresh(app) } catch (e: Exception) { app.note(e) } }
         if (away && ready && goingTo == null) web.evaluateJavascript("window.phoneBackAgain && phoneBackAgain()", null)
         away = false
     }
@@ -122,7 +131,40 @@ class MainActivity : Activity() {
         workers.execute { try { Nudger.refresh(app) } catch (e: Exception) { app.note(e) } }
     }
 
-    override fun onDestroy() { web.destroy(); workers.shutdown(); super.onDestroy() }
+    override fun onDestroy() { room(false); web.destroy(); workers.shutdown(); super.onDestroy() }
+
+    // ---- the exam room ----
+
+    private fun room(on: Boolean) {
+        main.removeCallbacks(calls); room = on
+        try { if (on) startLockTask() else if ((getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE) stopLockTask() } catch (e: Exception) { app.diary.add("exam room: $e") }
+        if (on) main.postDelayed(calls, 1000)
+    }
+
+    /** A call is more important than any test: the room opens as long as the phone rings or somebody speaks. */
+    private val calls = object : Runnable {
+        private var open = false
+        override fun run() {
+            if (!room) return
+            val busy = (getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode != AudioManager.MODE_NORMAL
+            if (busy != open) { open = busy; try { if (busy) stopLockTask() else if (app.inFront) startLockTask() else open = true } catch (e: Exception) { app.diary.add("exam room: $e") } }
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    // ---- the rules ----
+
+    /** What the rules need from the phone, and what the strong lock says. Not for the main thread. */
+    private fun guard(): JsonObject = lock(Strong.state(app), buildJsonObject {
+        put("usage", JsonPrimitive(Apps.mayLook(this@MainActivity))); put("overlay", JsonPrimitive(Settings.canDrawOverlays(this@MainActivity))); put("notices", JsonPrimitive(mayNotify()))
+        put("battery", JsonPrimitive((getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)))
+        put("excused", if (app.excused) JsonPrimitive(app.settings.getLong("open.until", 0)) else JsonNull); put("sdk", JsonPrimitive(Build.VERSION.SDK_INT))
+    })
+
+    private fun lock(l: Strong.State, more: JsonObject = JsonObject(emptyMap())) = JsonObject(more + ("lock" to buildJsonObject { put("there", JsonPrimitive(l.there)); put("owner", JsonPrimitive(l.owner)); put("on", JsonPrimitive(l.on)); put("until", JsonPrimitive(l.end)); put("exit", JsonPrimitive(l.exit)); put("tried", JsonPrimitive(l.tried)) }))
+
+    /** Answers a screen from a background thread. */
+    private fun later(id: Int, work: () -> JsonElement) = workers.execute { try { ok(id, work()) } catch (e: Exception) { failed(id, e.message ?: "This did not work.") } }
 
     @Deprecated("Still the way back works on Android 14 for this kind of app")
     override fun onBackPressed() = web.evaluateJavascript("window.phoneBack ? phoneBack() : false") { if (it != "true") finish() }
@@ -135,7 +177,7 @@ class MainActivity : Activity() {
     private fun state(): String {
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         return listOf("Job Prep ${packageManager.getPackageInfo(packageName, 0).versionName}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.DISPLAY}, WebView ${webViewVersion()}",
-            "Notices: ${mayNotify()}. No battery limit: ${power.isIgnoringBatteryOptimizations(packageName)}. Power saving: ${power.isPowerSaveMode}. Over other apps: ${Settings.canDrawOverlays(this)}.",
+            "Notices: ${mayNotify()}. No battery limit: ${power.isIgnoringBatteryOptimizations(packageName)}. Power saving: ${power.isPowerSaveMode}. Over other apps: ${Settings.canDrawOverlays(this)}. Which app is open: ${Apps.mayLook(this)}. Guard: ${GuardService.current != null}. Strong lock: ${Strong.state(app).let { "there ${it.there}, owner ${it.owner}, on ${it.on}" }}.",
             Diary.clean(app.api.answer("status", "{}")), app.diary.last(120)).joinToString("\n\n")
     }
 
@@ -210,6 +252,15 @@ class MainActivity : Activity() {
                     "folder" -> ok(id, JsonPrimitive(app.folder?.let(ChosenFolder::title)))
                     "inbox" -> { ready = true; go(); ok(id, JsonArray(app.inbox.list().sorted().map { JsonPrimitive(it) })) }
                     "inboxClear" -> { app.inbox.list().forEach(app.inbox::delete); ok(id, JsonNull) }
+                    "guard" -> later(id) { guard() }
+                    "ruled" -> later(id) { Guard.refresh(app); JsonNull }
+                    "apps" -> later(id) { Apps.list(app) }
+                    "usage" -> later(id) { Apps.week(app, app.api.gate.rules().apps.map { it.id }.toSet()) ?: JsonNull }
+                    "askUsage" -> { page(Settings.ACTION_USAGE_ACCESS_SETTINGS); ok(id, JsonNull) }
+                    "tryAlarm" -> { askForNotices(); StudyAlarm.soon(app, 8_000); ok(id, JsonNull) }
+                    "excuseEnds" -> { app.settings.edit().remove("open.until").remove("falls").apply(); ok(id, JsonNull) }
+                    "lock" -> later(id) { val l = Strong.ask(app, word(args, "do").orEmpty(), word(args, "days")?.toIntOrNull() ?: 1); Guard.refresh(app); lock(l) }
+                    "room" -> if (!args.contains("true")) { room(false); ok(id, JsonNull) } else later(id) { val may = Strong.room(app); if (may) runOnUiThread { room(true) }; JsonPrimitive(may) }
                     "refresh" -> { workers.execute { try { Nudger.refresh(app) } catch (e: Exception) { app.note(e) } }; ok(id, JsonNull) }
                     "tick" -> { web.performHapticFeedback(if (args.contains("true")) HapticFeedbackConstants.VIRTUAL_KEY else HapticFeedbackConstants.LONG_PRESS); ok(id, JsonNull) }
                     "helpers" -> ok(id, buildJsonObject { put("notices", JsonPrimitive(mayNotify())); put("battery", JsonPrimitive((getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName))); put("overlay", JsonPrimitive(Settings.canDrawOverlays(this@MainActivity))); put("pin", JsonPrimitive(canPin())) })

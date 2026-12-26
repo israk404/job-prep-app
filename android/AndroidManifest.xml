@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.israk.jobprep" android:versionCode="1" android:versionName="0.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
+    <permission android:name="com.israk.jobprep.OWN" android:protectionLevel="signature" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -9,8 +10,21 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- Since Android 11 an app has to say that it looks for the phone's voices -->
-    <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>
+    <!-- The rules: which app is open, and the study alarm -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Since Android 11 an app has to say what it looks for: the phone's voices, the apps that can be chosen for the rules, the camera and the home screen that are never closed, and the strong lock -->
+    <queries>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+        <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
+        <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /></intent>
+        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
+        <intent><action android:name="android.media.action.STILL_IMAGE_CAMERA" /></intent>
+        <package android:name="com.israk.jobprep.lock" />
+    </queries>
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application android:name=".App" android:label="Job Prep" android:icon="@mipmap/ic_launcher" android:allowBackup="true" android:fullBackupContent="@xml/google_copy" android:hardwareAccelerated="true" android:largeHeap="true" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
@@ -28,6 +42,8 @@
             </intent-filter>
         </activity>
         <activity android:name=".PopActivity" android:exported="false" android:excludeFromRecents="true" android:launchMode="singleInstance" android:taskAffinity="com.israk.jobprep.pop" android:theme="@android:style/Theme.DeviceDefault.Light.Dialog.NoActionBar" />
+        <activity android:name=".GateActivity" android:exported="false" android:excludeFromRecents="true" android:launchMode="singleInstance" android:screenOrientation="portrait" android:taskAffinity="com.israk.jobprep.gate" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden" />
+        <activity android:name=".AlarmActivity" android:exported="false" android:excludeFromRecents="true" android:launchMode="singleInstance" android:screenOrientation="portrait" android:taskAffinity="com.israk.jobprep.alarm" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden" />
         <!-- Text that is shared, or marked and sent here, from any other app -->
         <activity android:name=".QuickActivity" android:exported="true" android:label="Job Prep" android:excludeFromRecents="true" android:taskAffinity="com.israk.jobprep.quick" android:theme="@android:style/Theme.DeviceDefault.Light.Dialog.NoActionBar" android:windowSoftInputMode="adjustResize|stateHidden">
             <intent-filter android:label="Add to Job Prep">
@@ -44,6 +60,9 @@
         <provider android:name=".ShareFile" android:authorities="com.israk.jobprep.share" android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".WorkService" android:exported="false" />
         <service android:name=".ListenService" android:exported="false" />
+        <service android:name=".AlarmService" android:exported="false" />
+        <!-- The strong lock may start it again. Only an app with the same signature can -->
+        <service android:name=".GuardService" android:exported="true" android:permission="com.israk.jobprep.OWN" />
         <receiver android:name=".NudgeReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -52,6 +71,7 @@
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+        <receiver android:name=".AlarmReceiver" android:exported="false" />
         <receiver android:name=".DayWidget" android:exported="false" android:label="Job Prep today">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

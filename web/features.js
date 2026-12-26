@@ -59,6 +59,17 @@ const ALL = [
     ['Pause for illness or travel', 'Your streak waits.', 'settings/goal'],
     ['Reminders and pop-up questions', 'Pop-ups come only after a missed goal.', 'settings/reminders'],
     ['Home screen widget', 'Days to the exam, what is left today, one missed question.', 'settings/reminders']]],
+  ['Rules', [
+    ['Questions before an app opens', 'You choose the apps. Three right answers open them for 15 minutes, or what you like better.', 'rules'],
+    ['Games after study', 'Games stay closed until today’s sheet is full.', 'rules'],
+    ['Closed at night', 'From 11 pm until morning, or your own times.', 'rules'],
+    ['Your own milestones', 'For example 30 right answers every day, or one whole topic. Until then your games stay closed.', 'rules/milestone/new'],
+    ['Study alarm', 'It stops after three right answers.', 'rules'],
+    ['A mistake on the lock screen', 'One you missed, with its answer. It changes each time.', 'rules'],
+    ['Strict pop-ups', 'After a missed day the question comes back until you answer.', 'rules'],
+    ['Exam room', 'During a model test the phone shows only the test.', 'rules'],
+    ['Strong lock', 'You cannot delete the app or drop a rule in a weak moment. It always ends by itself.', 'rules/lock'],
+    ['Your week', 'Time for study next to time in the apps you chose.', 'report']]],
   ['AI', [
     ['Keys and monthly limit', 'The app stops before a month costs more than you allow.', 'settings/ai'],
     ['Which app the Ask button opens', 'ChatGPT, Claude, Gemini or another.', 'settings/ai'],

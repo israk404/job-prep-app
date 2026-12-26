@@ -331,3 +331,14 @@ button.next { margin-top: 10px; } .pair { display: flex; gap: 10px; margin-top: 
 .heard .ask { font-size: 20px; margin: 0; white-space: pre-line; } .heard .reply { font-size: 18px; font-weight: 600; color: var(--good); white-space: pre-line; margin: 14px 0 0; padding-top: 14px; border-top: 1px dashed var(--rule); } .heard .reply.wait { visibility: hidden; }
 .player { display: flex; align-items: center; justify-content: center; gap: 20px; margin: 14px 0 6px; } .player .play { min-width: 156px; min-height: 60px; border-radius: 30px; font-size: 18px; } .player .step { width: 56px; min-height: 56px; border-radius: 50%; padding: 0; }
 .sign svg { width: 24px; height: 24px; display: block; }
+
+/* Rules */
+.under { margin: 0 0 10px 36px; } .under > label:first-child { margin-top: 4px; } .two.under { margin: -4px 0 6px; } .two.under > label { margin-top: 0; }
+.said { margin: 4px 0 8px; line-height: 3; } .said select { width: auto; min-height: 44px; padding: 7px 8px; margin: 0 1px; font-weight: 600; }
+.folder.first { padding-top: 0; min-height: 44px; } .folder.first > :last-child { color: var(--accent); font-weight: 600; }
+.chips.days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; margin: 10px 0 14px; padding: 0; } .days .chip { padding: 0; min-height: 44px; font-size: 13px; }
+.seg.stacked { display: grid; } .seg.stacked button { text-align: left; padding: 13px 14px; } .seg.stacked button + button { border-left: 0; border-top: 1px solid var(--rule); }
+.approw { display: flex; align-items: center; gap: 10px; } .approw label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; margin: 0; padding: 11px 0; font-size: 16px; line-height: 1.35; color: var(--ink); } .approw label > input { margin: 0; } .approw img, .noicon { flex: none; width: 36px; height: 36px; border-radius: 8px; } .noicon { background: var(--press); }
+.folder .track { width: 100%; }
+.track.tall { height: 14px; } .track i.other { background: var(--s2); }
+table.days { width: 100%; border-collapse: collapse; } .days :is(th, td) { text-align: left; padding: 9px 4px 9px 0; border-bottom: 1px solid var(--rule); font-weight: 400; } .days th { color: var(--soft); font-size: 14px; } .days :is(th, td):not(:first-child) { text-align: right; padding-right: 0; }

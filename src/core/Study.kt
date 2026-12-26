@@ -38,6 +38,8 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
         const val LEARN = "($USABLE OR (q.review = 1 AND (q.kind IN ('note', 'word') OR (q.kind = 'written' AND q.explanation IS NOT NULL AND COALESCE(q.form, 'short') = 'short'))))"
         /** Missed before and not known well yet, or put to rest. A question leaves the list of mistakes when it is remembered for three weeks. */
         const val MISSED = "(c.hold = 1 OR ((c.lapses > 0 OR c.stability < 2) AND c.stability < 21))"
+        /** Fits on one small screen without scrolling much. */
+        const val SHORT = "$USABLE AND q.picture = 0 AND LENGTH(q.text) < 180 AND LENGTH(q.options) < 220"
         const val AWAY = 3
         const val STUBBORN = 5
         /** Aiming at 85% instead of 90% lets the same daily minutes cover far more questions. */
@@ -90,7 +92,7 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
         val t = today(); val g = goals(); val work = work()
         val away = away(work)
         val freshDone = db.count("SELECT COUNT(*) FROM card WHERE first = $t")
-        val oldDone = db.count("SELECT COUNT(DISTINCT question_id) FROM answer WHERE day = $t AND mode IN ('review', 'popup')")
+        val oldDone = db.count("SELECT COUNT(DISTINCT question_id) FROM answer WHERE day = $t AND mode IN ('review', 'popup', 'gate') AND question_id NOT IN (SELECT question_id FROM card WHERE first = $t)")
         val due = db.count("SELECT COUNT(*) FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND c.due <= $t AND c.last < $t AND $LEARN")
         val unseen = db.count("SELECT COUNT(*) FROM question q WHERE $LEARN AND NOT EXISTS (SELECT 1 FROM card c WHERE c.question_id = q.id)")
         // After days away, or with a pile of old questions, the day is made smaller instead of larger.
@@ -123,7 +125,7 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
 
     // ---- choosing questions ----
 
-    private fun show(q: Question) = Shown(q, if (q.kind == Kind.MCQ) Shuffle.order(q.options, q.explanation, random) else q.options.indices.toList())
+    fun show(q: Question) = Shown(q, if (q.kind == Kind.MCQ) Shuffle.order(q.options, q.explanation, random) else q.options.indices.toList())
 
     /** Free practice in one folder: first what is due, then what is new with the often-asked first, then what is fading most. Nothing that was answered today. */
     private fun folder(size: Int, where: String, vararg args: Any?): List<Shown> = today().let { t ->
@@ -213,7 +215,7 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
 
     /**
      * Records an answer. For notes and words [chosen] is 1 when the person knew it, else 0; for written questions it may also be how many percent of the points were there. [feel]: "guess" counts like a wrong answer, "easy" gives a longer pause.
-     * [mode]: session, again (repeated in the same session), popup, test or model.
+     * [mode]: session, again (repeated in the same session), popup, gate, test or model.
      */
     fun answer(id: Long, chosen: Int?, feel: String?, ms: Long, mode: String): Outcome = db.together {
         val q = store.question(id) ?: throw Refused("This question no longer exists.")
@@ -263,10 +265,15 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
         val old = had?.getOrNull(1)?.toLongOrNull()
         val short = "$USABLE AND q.picture = 0 AND LENGTH(q.text) < 140"
         if (!next && had?.get(0) == slot && old != null) store.questions("WHERE q.id = ? AND $short", old).firstOrNull()?.let { return it }
-        val pool = db.query("SELECT a.question_id FROM (SELECT question_id, time FROM answer WHERE correct = 0 ORDER BY id DESC LIMIT 300) a JOIN question q ON q.id = a.question_id WHERE $short GROUP BY a.question_id ORDER BY MAX(a.time) DESC LIMIT 60") { it.long(0) }
-        val pick = pool.filter { it != old }.randomOrNull(random) ?: pool.firstOrNull() ?: return null
-        store.set("glance", "$slot|$pick")
-        return store.question(pick)
+        val pick = missed(old) ?: return null
+        store.set("glance", "$slot|${pick.id}")
+        return pick
+    }
+
+    /** One short question that was answered wrong lately, but not [not] again if there is another. */
+    fun missed(not: Long?): Question? {
+        val pool = db.query("SELECT a.question_id FROM (SELECT question_id, time FROM answer WHERE correct = 0 ORDER BY id DESC LIMIT 300) a JOIN question q ON q.id = a.question_id WHERE $USABLE AND q.picture = 0 AND LENGTH(q.text) < 140 GROUP BY a.question_id ORDER BY MAX(a.time) DESC LIMIT 60") { it.long(0) }
+        return (pool.filter { it != not }.randomOrNull(random) ?: pool.firstOrNull())?.let(store::question)
     }
 
     // ---- written questions ----
@@ -309,6 +316,12 @@ class Study(private val store: Store, private val random: Random = Random.Defaul
     fun mistakes() = db.count("SELECT COUNT(*) FROM card c JOIN question q ON q.id = c.question_id WHERE c.hold = 0 AND $MISSED AND $LEARN")
 
     fun hold(id: Long, on: Boolean) = db.run("UPDATE card SET hold = ? WHERE question_id = ?", if (on) 1 else 0, id)
+
+    /** Short questions for the gate and the alarm: what is due, what was missed, new ones while today wants some, then the least known. Calculations and what was answered today come last. */
+    fun short(n: Int): List<Shown> {
+        val t = today(); val p = plan(); val new = if (p.freshDone < p.freshTarget) 2 else 4
+        return store.questions("LEFT JOIN card c ON c.question_id = q.id WHERE $SHORT AND COALESCE(c.hold, 0) = 0 ORDER BY q.id IN (SELECT question_id FROM answer WHERE day = $t), COALESCE(q.subject, '') = 'math', CASE WHEN c.due <= $t THEN 0 WHEN c.lapses > 0 AND c.stability < 21 THEN 1 WHEN c.question_id IS NULL THEN $new ELSE 3 END, RANDOM() LIMIT $n").map(::show)
+    }
 
     // ---- pop-up questions after a missed goal ----
 

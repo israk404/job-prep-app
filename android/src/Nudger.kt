@@ -70,7 +70,7 @@ object Nudger {
         val audio = (app.getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode
         return (app.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive &&
             !(app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).inKeyguardRestrictedInputMode() &&
-            audio == AudioManager.MODE_NORMAL && app.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT && !app.inFront
+            audio == AudioManager.MODE_NORMAL && app.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT && !app.inFront && !app.asking
     }
 
     private fun notice(app: App, title: String, text: String) {
@@ -84,8 +84,8 @@ object Nudger {
     fun open(app: Context, to: String, code: Int): PendingIntent =
         PendingIntent.getActivity(app, code, Intent(app, MainActivity::class.java).setAction("open.$to").putExtra("open", to).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-    /** After anything that may change the day: the widget and the next alarm. */
-    fun refresh(app: App) { DayWidget.draw(app); plan(app) }
+    /** After anything that may change the day: the widget, the next alarm and the rules. */
+    fun refresh(app: App) { DayWidget.draw(app); plan(app); Guard.refresh(app) }
 }
 
 class NudgeReceiver : BroadcastReceiver() {
@@ -97,6 +97,7 @@ class NudgeReceiver : BroadcastReceiver() {
                 // After a restart of the phone, open work goes on as well.
                 if (intent.action == WorkAlarm.LOOK) { app.diary.add("alarm: " + if (app.resume()) "the work goes on" else "nothing to do yet"); return@Thread }
                 if (intent.action == Nudger.RING) Nudger.rang(app, intent.getStringExtra("kind") ?: "STUDY") else { Nudger.plan(app); app.resume() }
+                Guard.refresh(app)
                 DayWidget.draw(app)
             } catch (e: Exception) { app.note(e) } finally { done.finish() }
         }.start()

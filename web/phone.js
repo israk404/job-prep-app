@@ -10,10 +10,12 @@ const open = async reply => {
 };
 
 export const onPhone = !!window.Phone;
+/** An answer can also reach a milestone. Wherever it was given, the person hears about it. */
+const told = r => { if (r?.reached?.length) dispatchEvent(new CustomEvent('reached', { detail: r.reached })); return r; };
 
 export async function api(name, args = {}) {
-  if (!onPhone) return open(await (await fetch('api/' + name, { method: 'POST', body: JSON.stringify(args) })).json());
-  return open(await new Promise(done => { const id = next++; waiting.set(id, done); window.Phone.call(id, name, JSON.stringify(args)); }));
+  if (!onPhone) return told(await open(await (await fetch('api/' + name, { method: 'POST', body: JSON.stringify(args) })).json()));
+  return told(await open(await new Promise(done => { const id = next++; waiting.set(id, done); window.Phone.call(id, name, JSON.stringify(args)); })));
 }
 
 /** Things only Android can do, such as choosing a folder. Returns null on a computer. */

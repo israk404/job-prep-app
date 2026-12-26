@@ -1,0 +1,28 @@
+JOB PREP: THE STRONG LOCK
+
+What it does
+  While it is on, Job Prep cannot be deleted, stopped or cleared, and a rule becomes easier only after 24 hours.
+  Calls, SMS, the camera and money apps are never closed.
+  It ends by itself: the first time after 1 day, later after 1 week or 1 month.
+
+Before you start
+  1. Test the rules in Job Prep for some days without the lock. Start the lock only when everything works well.
+  2. Save your data: Job Prep, Settings, Backup, Save to Google Drive.
+  3. Google plans a new rule from January 2027: apps from outside the Play Store then need a setting on the phone,
+     with a wait of one day. If your phone asks for it when you install Job Prep, do it before the lock.
+  4. Save your WhatsApp chats: WhatsApp, Settings, Chats, Chat backup.
+  5. Have your Google password ready. You sign out of all accounts for a few minutes and sign in again after it.
+
+Start it (only once)
+  1. Extract this ZIP: right click, "Extract All".
+  2. Open START strong lock and do what the window says.
+     If Windows says "Windows protected your PC", choose "More info", "Run anyway".
+  3. On the phone: Job Prep, Rules, Strong lock, Start.
+
+The ways out
+  - Wait: it ends by itself on the day you see in Job Prep.
+  - 24 hours: Job Prep, Rules, Strong lock, "Switch off". The small app Job Prep Lock has the same button.
+  - At once: connect the phone to this PC and open REMOVE strong lock.
+  - If everything else fails: a factory reset from the recovery menu. This deletes everything on the phone.
+
+Keep this folder on your PC. You need it for the way out at once.

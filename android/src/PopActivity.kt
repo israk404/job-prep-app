@@ -16,6 +16,9 @@ import com.israk.jobprep.core.Shown
 /** One short question over whatever is open, the day after a missed goal. It can always be closed and then comes back later. */
 class PopActivity : SmallWindow() {
     private var asked = 0L
+    /** After a missed day a strict pop-up comes back until it is answered. */
+    private var strict = false
+    private var open = false
 
     companion object {
         fun open(context: Context) = context.startActivity(Intent(context, PopActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
@@ -26,17 +29,17 @@ class PopActivity : SmallWindow() {
         next()
     }
 
-    override fun onStop() { super.onStop(); if (!isFinishing) finish() }
+    override fun onStop() { super.onStop(); if (!isFinishing) finish(); if (open && strict) { open = false; GuardService.current?.popSoon() ?: app.background { Nudger.plan(app, soonAgain = true) } } }
 
     private fun next() = worker.execute {
         val q = try { if (app.api.study.popupsLeft() > 0) app.api.study.popup() else null } catch (e: Exception) { app.note(e); null }
-        val left = try { app.api.study.popupsLeft() } catch (e: Exception) { 0 }
+        val left = try { strict = app.api.gate.rules().strict; app.api.study.popupsLeft() } catch (e: Exception) { 0 }
         runOnUiThread { if (q == null) finish() else show(q, left) }
     }
 
     private fun show(q: Shown, left: Int) {
         page.removeAllViews()
-        asked = SystemClock.elapsedRealtime()
+        asked = SystemClock.elapsedRealtime(); open = true
         add(text(if (left == 1) "The last one from yesterday" else "One from yesterday, $left left", 13f, R.color.soft), 4)
         add(text(q.question.text, 19f, R.color.ink, true), 6)
         val rows = mutableListOf<TextView>()
@@ -49,12 +52,12 @@ class PopActivity : SmallWindow() {
             row.setOnClickListener { rows.forEach { it.isClickable = false }; answered(q, original, rows, after) }
             rows += row; add(row, if (k == 0) 14 else 8)
         }
-        add(button("Later", false) { finish() }, 14, after)
+        add(button(if (strict) "In a minute" else "Later", false) { finish() }, 14, after)
         page.addView(after)
     }
 
     private fun answered(q: Shown, original: Int, rows: List<TextView>, after: LinearLayout) {
-        val ms = SystemClock.elapsedRealtime() - asked; val right = original == q.question.answer
+        val ms = SystemClock.elapsedRealtime() - asked; val right = original == q.question.answer; open = false
         val good = Color.parseColor("#1D7347"); val bad = Color.parseColor("#B3261E")
         rows[q.order.indexOf(q.question.answer)].apply { background = box(good, good); setTextColor(Color.WHITE) }
         if (!right) rows[q.order.indexOf(original)].background = box(Color.TRANSPARENT, bad)

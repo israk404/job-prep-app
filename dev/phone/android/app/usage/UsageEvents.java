@@ -1,0 +1,3 @@
+package android.app.usage;
+public final class UsageEvents { final java.util.List<Object[]> l; int at; UsageEvents(java.util.List<Object[]> l) { this.l = l; } public boolean getNextEvent(Event e) { if (at >= l.size()) return false; Object[] o = l.get(at++); e.t = (long) o[0]; e.k = (int) o[1]; e.p = (String) o[2]; return true; } public boolean hasNextEvent() { return at < l.size(); }
+    public static final class Event { public static final int MOVE_TO_FOREGROUND = 1; long t; int k; String p; public Event() { } public int getEventType() { return k; } public String getPackageName() { return p; } public long getTimeStamp() { return t; } } }

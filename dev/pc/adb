@@ -1,0 +1,24 @@
+#!/bin/bash
+# a pretend phone; its state is a folder of small files
+S=${FAKE:?}; echo "$*" >> $S/log
+has() { [ -f $S/$1 ]; }
+step() { local n=$(cat $S/$1.n 2>/dev/null || echo 0); echo $((n+1)) > $S/$1.n; echo $n; }
+case "$1" in
+version) echo "Android Debug Bridge version 1.0.41" ;;
+devices) echo "List of devices attached"; n=$(step devices); if has slow; then case $n in 0) ;; 1) printf 'R58N\tunauthorized\n' ;; 2) printf 'R58N\tdevice\nemulator-5554\tdevice\n' ;; *) printf 'R58N\tdevice\n' ;; esac; else printf 'R58N\tdevice\n'; fi; echo ;;
+install) echo "Performing Streamed Install" >&2; if has usbblock && [ $(step inst) = 0 ]; then echo "adb: failed to install $3: Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]" >&2; exit 1; fi; touch $S/lock; echo Success ;;
+uninstall) rm -f $S/lock; echo Success ;;
+shell) shift; case "$*" in
+  "dumpsys package com.israk.jobprep") if has app; then printf 'Packages:\n  Package [com.israk.jobprep] (3a):\n    versionCode=%s minSdk=26 targetSdk=33\n    versionName=0.7.0\n' "$(cat $S/app)"; else echo "Unable to find package: com.israk.jobprep"; fi ;;
+  "dpm list-owners") if has old; then echo "Error: unknown command 'list-owners'" >&2; exit 1; elif has owner; then printf '1 owner:\nUser  0: admin=%s,DeviceOwner\n' "$(cat $S/owner)"; else echo "no owners"; fi ;;
+  "dumpsys device_policy") printf 'Current Device Policy Manager state:\n'; if has owner; then printf '  Device Owner: \n    admin=ComponentInfo{%s/com.israk.jobprep.lock.AdminReceiver}\n    package=x\n    User ID: 0\n' "$(cut -d/ -f1 $S/owner)"; fi; echo "  Encryption Status: per-user" ;;
+  "pm list users") printf 'Users:\n\tUserInfo{0:Owner:4c13} running\n'; if has clones && [ $(step users) -lt 1 ]; then printf '\tUserInfo{999:MultiApp:4001010} running\n'; fi ;;
+  "dumpsys account") n=$(step accounts); printf 'User UserInfo{0:Owner:4c13}:\n'; if has accounts && [ $n -lt 2 ]; then echo "  Accounts: 3"; echo "    Account {name=a@example.com, type=com.google}"; [ $n = 0 ] && echo "    Account {name=WhatsApp, type=com.whatsapp}" && echo "    Account {name=Somebody, type=com.some.shop}"; else echo "  Accounts: 0"; fi; echo "  RegisteredServicesCache: 9 services"; echo "    ServiceInfo: AuthenticatorDescription {type=com.google}, ComponentInfo{...}" ;;
+  "dpm set-device-owner com.israk.jobprep.lock/.AdminReceiver") n=$(step own); if has hard && [ $n = 0 ]; then echo "java.lang.IllegalStateException: Not allowed to set the device owner because there are already some accounts on the device." >&2; exit 255; elif has hard && [ $n = 1 ]; then echo "java.lang.SecurityException: Neither user 2000 nor current process has android.permission.MANAGE_DEVICE_ADMINS." >&2; exit 255; elif has hard && [ $n = 2 ]; then echo "java.lang.RuntimeException: something strange" >&2; exit 255; fi; echo "com.israk.jobprep.lock/.AdminReceiver" > $S/owner; echo "Success: Device owner set to package com.israk.jobprep.lock/.AdminReceiver" ;;
+  "am broadcast -n com.israk.jobprep.lock/.FreeReceiver -a com.israk.jobprep.lock.FREE") echo "Broadcasting: Intent { }"; has stuck || rm -f $S/owner; echo 'Broadcast completed: result=1, data="free"' ;;
+  "dpm remove-active-admin"*) has stuck2 || rm -f $S/owner; echo Success ;;
+  "pm path com.israk.jobprep.lock") has lock && echo "package:/data/app/x/base.apk" || exit 1 ;;
+  *) : ;;
+  esac ;;
+esac
+exit 0

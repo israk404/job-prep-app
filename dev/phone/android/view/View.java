@@ -1,0 +1,7 @@
+package android.view;
+public class View implements ViewParent {
+    public static final int VISIBLE = 0, INVISIBLE = 4, GONE = 8, SYSTEM_UI_FLAG_LIGHT_STATUS_BAR = 0x2000; public interface OnClickListener { void onClick(View v); }
+    public android.graphics.drawable.Drawable back; public int visibility, minH, ground; public int[] pad = {0, 0, 0, 0}; public boolean clickable; public OnClickListener click; public ViewGroup up; public ViewGroup.LayoutParams lay; final android.content.Context c;
+    public View(android.content.Context c) { this.c = c; } public final android.content.Context getContext() { return c; } public void setBackground(android.graphics.drawable.Drawable d) { back = d; } public void setBackgroundColor(int c) { ground = c; } public void setSystemUiVisibility(int v) { } public void setClickable(boolean b) { clickable = b; } public void setContentDescription(CharSequence s) { } public void setMinimumHeight(int h) { minH = h; } public void setOnClickListener(OnClickListener l) { click = l; clickable = true; } public void setPadding(int a, int b, int c, int d) { pad = new int[]{a, b, c, d}; } public void setVisibility(int v) { visibility = v; } public final int getTop() { return 0; } public boolean post(Runnable r) { sim.Sim.post(this, r, 0); return true; } public final ViewParent getParent() { return up; } public void scrollTo(int a, int b) { }
+    public boolean shown() { return visibility == 0 && (up == null || up.shown()); }
+}

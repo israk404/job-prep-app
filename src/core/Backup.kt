@@ -153,11 +153,13 @@ class Backup(private val store: Store) {
                 db.run("UPDATE file SET kept = 0")
             }
             if (part != Part.QUESTIONS) {
-                val here = db.query("SELECT name, value FROM setting") { it.text(0)!! to it.text(1) }.filter { it.first in HERE || it.first in NEWER }
+                val here = db.query("SELECT name, value FROM setting") { it.text(0)!! to it.text(1) }.let { all -> all.filter { (k, _) -> k in HERE || k in NEWER || (k in Gate.KEPT && all.any { it.first == "rules" }) } }
                 val spent = db.query("SELECT time, provider, model, purpose, input, output, cost FROM usage") { listOf(it.long(0), it.text(1), it.text(2), it.text(3), it.long(4), it.long(5), it.real(6)) }
                 PROGRESS.keys.forEach { db.run("DELETE FROM $it") }
                 for (t in PROGRESS.keys) c.rows[t].orEmpty().forEach { put(c, t, it) }
                 HERE.forEach { db.run("DELETE FROM setting WHERE name = ?", it) }
+                // The rules of this phone stay, so a backup is no way round them.
+                if (here.any { it.first == "rules" }) Gate.KEPT.forEach { db.run("DELETE FROM setting WHERE name = ?", it) }
                 here.forEach { (k, v) -> db.run("INSERT OR REPLACE INTO setting(name, value) VALUES(?,?)", k, v) }
                 // What was spent on this phone stays counted, so the monthly limit still holds.
                 val had = db.query("SELECT time, input, output FROM usage") { listOf(it.long(0), it.long(1), it.long(2)) }.toSet()

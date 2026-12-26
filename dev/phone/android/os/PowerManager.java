@@ -1,0 +1,2 @@
+package android.os;
+public final class PowerManager { public final class WakeLock { boolean h; public void setReferenceCounted(boolean b) { } public void acquire(long ms) { h = true; } public void release() { h = false; } public boolean isHeld() { return h; } } public WakeLock newWakeLock(int f, String t) { return new WakeLock(); } public boolean isInteractive() { return sim.Sim.screen; } public boolean isIgnoringBatteryOptimizations(String p) { return true; } public boolean isPowerSaveMode() { return false; } }

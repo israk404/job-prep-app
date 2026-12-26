@@ -3,13 +3,16 @@ import { api, device, base64, onPhone } from './phone.js';
 import { h, btn, act, ask, say, count, money, when, day, dateOf, field, filePicker } from './ui.js';
 import { SIZE, sizeOf } from './today.js';
 import { APPS, useApp, handOver } from './askai.js';
+import { rulesLine } from './rules.js';
 
 const ROLE = { READ: 'Reads the pages', LOOK: 'Reads doubtful questions again', FIRST: 'Solves the questions', SECOND: 'Gives a second opinion', JUDGE: 'Decides when the two differ, writes notes, new questions and model answers' };
-const set = (name, value) => api('set', { name, value });
+/** While the strong lock is on, a smaller goal starts a day later. */
+const set = async (name, value) => { const s = await api('set', { name, value }); if (s.later) setTimeout(() => say(`This makes the day easier, so it starts ${when(s.later)}. You can cancel it under Rules.`), 100); return s; };
 const back = (to = 'settings') => btn('‹ Back', () => location.hash = to, 'plain back');
 
 export async function settings(go, page, part) {
-  const s = await api('settings'), again = () => go(true);
+  const [s, r] = await Promise.all([api('settings'), page ? null : api('rules')]), again = () => go(true);
+  if (r) s.line = rulesLine(r);
   return await ({ goal, reminders, ai, aiupdate, backup }[page] ?? menu)(s, again, part);
 }
 
@@ -19,6 +22,7 @@ async function menu(s) {
   return [btn('‹ Back', () => location.hash = 'today', 'plain back'), h('h1', 'Settings'), h('div.lines',
     row('Daily goal and exam', s.pausedUntil ? `Paused until ${day(dateOf(s.pausedUntil))}` : goal, 'settings/goal'),
     row('Reminders and widget', s.own['remind.on'] === '0' ? 'Off' : `Every day at ${clock(s.usual)}` + (s.own['pop.on'] === '1' ? ', with pop-up questions' : ''), 'settings/reminders'),
+    row('Rules', s.line === 'Off' ? 'Questions before Facebook opens, milestones, alarm' : s.line, 'rules'),
     row('AI', s.keys.some(k => k.end) ? `${money(s.spent)} spent this month` : 'No key yet', 'settings/ai'),
     row('Backup', s.lastDrive ? `Google Drive: ${when(s.lastDrive)}` : 'Not saved to Google Drive yet', 'settings/backup'),
     row('Everything this app can do', 'All functions, each with a way to open it', 'features')),
@@ -51,7 +55,7 @@ async function reminders(s, again) {
   const from = h('input', { type: 'time', value: s.own['pop.from'] ?? '09:00', onchange: () => save('pop.from', () => from.value)() }), to = h('input', { type: 'time', value: s.own['pop.to'] ?? '22:00', onchange: () => save('pop.to', () => to.value)() });
   const need = help && [['notices', 'Notifications', 'askNotices', 'Needed for reminders.'], ['battery', 'No battery limit', 'askBattery', 'Otherwise the phone may silence the app after a while.'], pop.checked && ['overlay', 'Display over other apps', 'askOverlay', 'Needed for pop-up questions.']].filter(Boolean);
   return [back(), h('h1', 'Reminders and widget'), h('div.card', h('label.tick', on, h('span', 'Remind me every day')), on.checked && field(s.own['remind.time'] ? 'At' : 'At (your usual time, change it if you like)', time),
-    h('label.tick', { style: 'margin-top:14px' }, pop, h('span', 'Pop-up questions after a missed goal', h('br'), h('span.small.soft', 'One short question at a time, at random moments the next day. You can always close it. Finishing the day’s sheet clears them.'))), pop.checked && h('div.two', field('Not before', from), field('Not after', to))),
+    h('label.tick', { style: 'margin-top:14px' }, pop, h('span', 'Pop-up questions after a missed goal', h('br'), h('span.small.soft', 'One short question at a time, at random moments the next day. You can always close it. Finishing the day’s sheet clears them. Under Rules you can make them strict.'))), pop.checked && h('div.two', field('Not before', from), field('Not after', to))),
     need && [h('h2', 'So they really arrive'), h('div.card', need.map(([k, t, go, why]) => h('div.row.check', h('span', (help[k] ? '✓ ' : '') + t, !help[k] && h('span.small.soft', h('br'), why)), !help[k] && btn('Allow', act(() => device(go), again)))),
       h('p.small.soft', { style: 'margin-top:10px' }, 'On realme also open Settings, Apps, Auto launch, and switch Job Prep on. The phone does not let an app do this for you.'), h('div.actions', btn('Send a test reminder', act(async () => { await device('testNotice'); say('It should arrive within a minute. You can leave the app.'); }))))],
     h('h2', 'Widget for your home screen'), h('div.card', h('p', 'It shows your streak, the days to your exam, what is left for today, and one question you missed with its answer. Tap the round arrow on it for another question.'), help?.pin && btn('Put it on my home screen', act(() => device('pinWidget')), 'main'), h('p.small.soft', { style: 'margin-top:10px' }, 'Or hold an empty place on your home screen and choose Widgets, Job Prep. Make it taller to see the question.'))];
