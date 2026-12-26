@@ -24,6 +24,7 @@ import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.time.Instant
+import java.time.ZoneId
 import java.util.concurrent.Executors
 
 class App : Application() {
@@ -97,12 +98,12 @@ class App : Application() {
         if (all.size >= 3) Strong.broken(this)
     }
 
-    /** Why the app was ended the last time. Android tells this from version 11 on. */
+    /** Why the app was ended the last time. Android tells this from version 11 on, also for the helpers that draw web pages, which do not count here. */
     private fun ending(): String = try {
         val number = Int::class.javaPrimitiveType
-        val last = if (Build.VERSION.SDK_INT < 30) null else (ActivityManager::class.java.getMethod("getHistoricalProcessExitReasons", String::class.java, number, number).invoke(getSystemService(Context.ACTIVITY_SERVICE), null, 0, 1) as List<*>).firstOrNull()
-        fun of(what: String) = last?.javaClass?.getMethod(what)?.invoke(last)
-        if (last == null) "" else ", ended before at ${Instant.ofEpochMilli(of("getTimestamp") as Long)}, reason ${of("getReason")}, ${of("getDescription")}"
+        fun Any.of(what: String) = javaClass.getMethod(what).invoke(this)
+        val all = if (Build.VERSION.SDK_INT < 30) emptyList<Any>() else ActivityManager::class.java.getMethod("getHistoricalProcessExitReasons", String::class.java, number, number).invoke(getSystemService(Context.ACTIVITY_SERVICE), null, 0, 0) as List<*>
+        all.filterNotNull().firstOrNull { it.of("getProcessName") == packageName }?.let { ", ended before at ${Instant.ofEpochMilli(it.of("getTimestamp") as Long).atZone(ZoneId.systemDefault()).toLocalDateTime().withNano(0)}, reason ${it.of("getReason")}, ${it.of("getDescription")}" }.orEmpty()
     } catch (e: Exception) { "" }
 
     /** What went wrong the last time the app closed by itself, shown once. */

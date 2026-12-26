@@ -17,7 +17,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import com.israk.jobprep.core.Door
 import com.israk.jobprep.core.Reading
 import com.israk.jobprep.core.Round
@@ -149,9 +148,9 @@ class GateAsk(app: App, c: Context, place: Place) : Quiz(app, c, place) {
     }
 
     override fun earned() { app.round = null; app.api.gate.buy() }
-    override fun passed() { Toast.makeText(app, "Open for ${door?.minutes} minutes", Toast.LENGTH_SHORT).show(); free(); app.background { Nudger.refresh(app) } }
+    override fun passed() { free(); app.background { Nudger.refresh(app) } }
 
-    /** The app may be used now. */
+    /** The app may be used now. The guard says until when. */
     private fun free() { place.end(); GuardService.current?.soon() }
 
     /** The person can do without it. */

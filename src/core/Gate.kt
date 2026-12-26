@@ -3,11 +3,12 @@ package com.israk.jobprep.core
 import com.israk.jobprep.core.Reading.int
 import com.israk.jobprep.core.Reading.text
 import kotlinx.serialization.json.*
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 
-/** What happens when an app is opened. [why]: null when it may open, else ask, night, sheet or milestone. [seconds]: free time that is left, or null when none is counted. [text]: what the person reads, or for the report why it is open. [to]: the screen that helps to open it. */
+/** What happens when an app is opened. [why]: null when it may open, else ask, night, sheet or milestone. [seconds]: so long it stays open, or null when there is no end. [text]: what the person reads, or for the report why it is open. [to]: the screen that helps to open it. */
 class Door(val why: String?, val price: Int = 0, val minutes: Int = 0, val seconds: Int? = null, val text: String = "", val to: String = "today") { val open get() = why == null }
 
 /** Adds up how long each app was open, from what Android noted. [day] tells to which day a moment belongs. */
@@ -50,7 +51,7 @@ class Round(private val study: Study, wanted: Int, private val mode: String, val
 }
 
 /**
- * Decides which app may open. Right answers buy minutes, and minutes run only while such an app is open.
+ * Decides which app may open. Right answers buy minutes. They run by the clock, also while no such app is open, so the questions come again after them.
  * With the strong lock on, a change that makes something easier starts after a day.
  */
 class Gate(private val store: Store, private val study: Study, private val topics: Topics) {
@@ -65,12 +66,17 @@ class Gate(private val store: Store, private val study: Study, private val topic
         const val SOS_MS = 5 * 60_000L
         /** No price is higher than this. */
         const val MOST = 10
-        const val GIFT = 30 * 60
+        /** Free minutes for a milestone. */
+        const val GIFT = 30
+        /** Nothing is open longer than this, also when somebody turns the clock back. */
+        private const val LONG = 60 * 60_000L
         /** Settings outside [Rules] that can also make things easier. */
         val OUTSIDE = listOf("goal.new", "goal.test", "goal.cap", "goal.desk", "pop.on")
         /** What a backup must not bring back over the rules of this phone. */
         val KEPT = listOf("rules", "rules.later", "gate.now", "gate.days")
-        fun clock(s: String) = LocalTime.parse(s).let { "%d:%02d %s".format((it.hour + 11) % 12 + 1, it.minute, if (it.hour < 12) "am" else "pm") }
+        fun clock(s: String) = clock(LocalTime.parse(s))
+        private fun clock(t: LocalTime) = "%d:%02d %s".format((t.hour + 11) % 12 + 1, t.minute, if (t.hour < 12) "am" else "pm")
+        private fun clock(ms: Long) = clock(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalTime())
     }
 
     private val now get() = store.now().toEpochMilli()
@@ -120,19 +126,22 @@ class Gate(private val store: Store, private val study: Study, private val topic
 
     // ---- today ----
 
-    private class Day(val day: Long, var left: Int = 0, var bought: Int = 0, var no: Int = 0, var sos: Int = 0, var until: Long = 0, val reached: MutableSet<Int> = mutableSetOf())
+    /** [open]: the end of the minutes that were bought. [gift]: free minutes that begin when an app is opened. [until]: the end of an emergency. */
+    private class Day(val day: Long, var open: Long = 0, var gift: Int = 0, var bought: Int = 0, var no: Int = 0, var sos: Int = 0, var until: Long = 0, val reached: MutableSet<Int> = mutableSetOf())
 
     @Synchronized private fun day(): Day {
         val o = saved("gate.now") as? JsonObject; val t = study.today()
         if (o == null) return Day(t)
-        val d = Day(o["day"].text()!!.toLong(), o["left"].int() ?: 0, o["bought"].int() ?: 0, o["no"].int() ?: 0, o["sos"].int() ?: 0, o["until"].text()?.toLongOrNull() ?: 0L, (o["reached"] as? JsonArray).orEmpty().mapNotNull { it.int() }.toMutableSet())
+        val d = Day(o["day"].text()!!.toLong(), o["open"].text()?.toLongOrNull() ?: 0L, o["gift"].int() ?: 0, o["bought"].int() ?: 0, o["no"].int() ?: 0, o["sos"].int() ?: 0, o["until"].text()?.toLongOrNull() ?: 0L, (o["reached"] as? JsonArray).orEmpty().mapNotNull { it.int() }.toMutableSet())
         if (d.day == t) return d
         // The numbers of the last weeks stay for the report.
         store.set("gate.days", JsonObject((days() + (d.day.toString() to buildJsonObject { put("b", d.bought); put("n", d.no); put("s", d.sos) })).filterKeys { it.toLong() > d.day - 30 }).toString())
-        return Day(t).also(::save)
+        return Day(t, open = d.open).also(::save)
     }
+    /** True until [end]. */
+    private fun runs(end: Long) = end - now in 1..LONG
 
-    private fun save(d: Day) = store.set("gate.now", buildJsonObject { put("day", d.day); put("left", d.left); put("bought", d.bought); put("no", d.no); put("sos", d.sos); put("until", d.until); putJsonArray("reached") { d.reached.forEach { add(it) } } }.toString())
+    private fun save(d: Day) = store.set("gate.now", buildJsonObject { put("day", d.day); put("open", d.open); put("gift", d.gift); put("bought", d.bought); put("no", d.no); put("sos", d.sos); put("until", d.until); putJsonArray("reached") { d.reached.forEach { add(it) } } }.toString())
     private fun days(): Map<String, JsonElement> = (saved("gate.days") as? JsonObject).orEmpty()
 
     /** Without a question that fits the gate nothing can be asked, so everything stays open. */
@@ -163,7 +172,7 @@ class Gate(private val store: Store, private val study: Study, private val topic
         val r = rules(); if (r.milestones.isEmpty()) return emptyList()
         val d = day(); val new = aims(r, p).filter { it.counts && it.reached && it.need > 0 && it.of.done == null && it.of.id !in d.reached }
         if (new.isEmpty()) return emptyList()
-        for (a in new) { d.reached += a.of.id; if (a.of.gives == "free") d.left += GIFT }
+        for (a in new) { d.reached += a.of.id; if (a.of.gives == "free") d.gift += GIFT }
         save(d)
         if (new.any { it.of.turn == "once" }) save(r.copy(milestones = r.milestones.map { m -> if (m.turn == "once" && new.any { it.of.id == m.id }) m.copy(done = now) else m }))
         return new.map { it.of.title }
@@ -176,7 +185,7 @@ class Gate(private val store: Store, private val study: Study, private val topic
 
     fun look(id: String): Door {
         val a = rules().apps.firstOrNull { it.id == id } ?: return Door(null)
-        if (day().until > now) return Door(null, seconds = ((day().until - now) / 1000).toInt(), text = "emergency")
+        if (runs(day().until)) return free(day().until)
         // A pause for illness or travel opens everything, but not as a way round the strong lock.
         if (!locked && study.pausedUntil() != null) return Door(null, text = "a pause")
         val p = study.plan(); settle(p); val r = rules(); val d = day()
@@ -184,31 +193,37 @@ class Gate(private val store: Store, private val study: Study, private val topic
         if (empty()) return Door(null, text = "no question to ask")
         if (a.game && r.games && !p.complete) return Door("sheet", text = rest(p))
         aims(r, p).firstOrNull { it.counts && !it.reached && (it.of.closes == "all" || it.of.closes == "games" && a.game) }?.let { return Door("milestone", text = "${it.of.title}: ${it.have} of ${it.need} done.", to = it.of.page(p.left > 0)) }
-        return if (!r.gate) Door(null) else if (d.left > 0) Door(null, seconds = d.left) else Door("ask", price(r, d, p), r.minutes)
+        return if (!r.gate) Door(null) else if (runs(d.open)) free(d.open) else if (d.gift > 0) free(unwrap()) else Door("ask", price(r, d, p), r.minutes)
     }
+
+    private fun free(end: Long) = Door(null, seconds = ((end - now + 999) / 1000).toInt(), text = "until ${clock(end)}")
+    /** A gift begins with the first app that is opened. */
+    @Synchronized private fun unwrap(): Long { val d = day(); d.open = now + minOf(d.gift * 60_000L, LONG); d.gift = 0; save(d); return d.open }
 
     /** What today's sheet still needs. */
     private fun rest(p: Study.Plan): String {
         val l = listOfNotNull(amount(p.left, "question").takeIf { p.left > 0 }, "the daily test".takeIf { p.testNeeded && !p.testDone }, "${p.deskTarget - p.deskDone} in Review".takeIf { p.deskTarget > p.deskDone })
-        return "Today’s sheet still needs ${if (l.isEmpty()) amount((Streak.LEAST - p.work).coerceAtLeast(1), "answer") else l.joinToString(", ")}."
+        return "Today’s sheet still needs ${if (l.isEmpty()) amount((Streak.LEAST - p.work).coerceAtLeast(1), "answer") else (l.dropLast(1).joinToString(", ") + " and " + l.last()).removePrefix(" and ")}."
     }
 
     /** The questions were answered: here are the minutes. */
-    @Synchronized fun buy() { val d = day(); d.left += rules().minutes * 60; d.bought++; save(d) }
-    /** Counts the time such an app was open. An emergency costs none of it. */
-    @Synchronized fun spend(seconds: Int) { val d = day(); if (seconds <= 0 || d.left == 0 || d.until > now) return; d.left = (d.left - seconds).coerceAtLeast(0); save(d) }
+    @Synchronized fun buy() { val d = day(); d.open = now + rules().minutes * 60_000L; d.bought++; save(d) }
     /** The person closed the app again instead of answering. */
     @Synchronized fun no() { val d = day(); d.no++; save(d) }
     fun sosLeft() = SOS - day().sos
     @Synchronized fun sos(): Boolean { val d = day(); if (d.sos >= SOS) return false; d.sos++; d.until = now + SOS_MS; save(d); return true }
 
+    /** When the time that runs now is over, or 0. */
+    val ends: Long get() = day().let { maxOf(if (runs(it.until)) it.until else 0, if (runs(it.open)) it.open else 0) }
+
     /** One line for the notice that stands there while the rules are kept. */
     fun line(): String {
         val r = rules(); val d = day()
         return when {
-            d.until > now -> "Emergency: everything is open for a moment"
+            runs(d.until) -> "Emergency: open until ${clock(d.until)}"
             r.gate && empty() -> "No approved question yet, so your apps are open"
-            r.gate && d.left > 0 -> "${amount((d.left + 59) / 60, "minute")} free"
+            r.gate && runs(d.open) -> "Open until ${clock(d.open)}"
+            r.gate && d.gift > 0 -> "${amount(d.gift, "free minute")} for you"
             r.gate -> price(r, d, study.plan()).let { "${amount(it, "question")} for ${amount(r.minutes, "minute")}" }
             else -> "Your rules are on"
         }
@@ -219,7 +234,7 @@ class Gate(private val store: Store, private val study: Study, private val topic
     fun state(): JsonObject {
         val p = study.plan(); settle(p); val r = rules(); val d = day()
         return buildJsonObject {
-            put("rules", r.json()); put("on", r.watches); put("empty", empty()); put("locked", locked); put("seconds", d.left); put("price", price(r, d, p)); put("sos", SOS - d.sos)
+            put("rules", r.json()); put("on", r.watches); put("empty", empty()); put("locked", locked); put("until", if (runs(d.open)) d.open else 0); put("gift", d.gift); put("rest", if (p.complete) null else rest(p)); put("price", price(r, d, p)); put("sos", SOS - d.sos)
             putJsonArray("aims") { aims(r, p).forEach { a -> add(JsonObject(a.of.json() + mapOf("title" to JsonPrimitive(a.of.title), "have" to JsonPrimitive(minOf(a.have, a.need)), "need" to JsonPrimitive(a.need), "counts" to JsonPrimitive(a.counts), "reached" to JsonPrimitive(a.reached), "to" to JsonPrimitive(a.of.page(p.left > 0))))) } }
             putJsonArray("later") { later().forEach { l -> addJsonObject { put("at", l.at); put("text", tell(r, l.change)) } } }
         }

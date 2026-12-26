@@ -18,6 +18,7 @@ class GateTest {
     private lateinit var dir: File
     /** A Friday afternoon. */
     private var now: Instant = at(1, 15, 0)
+    private fun later(minutes: Int) { now = now.plusSeconds(60L * minutes) }
     private fun at(day: Int, hour: Int, minute: Int) = LocalDateTime.of(2027, 1, day, hour, minute).atZone(ZoneId.systemDefault()).toInstant()
 
     @Before fun open() { dir = Disk.createTempDirectory("jobprep").toFile() }
@@ -40,13 +41,16 @@ class GateTest {
         assertTrue("nothing is chosen yet", a.gate.look("fb").open); assertNull(a.gated("fb")); assertTrue("the gate itself is still off", a.gate.look("fb").open)
         a.rule("gate", "true")
         val d = a.gate.look("fb"); assertEquals("ask", d.why); assertEquals(3, d.price); assertEquals(15, d.minutes); assertTrue("others stay free", a.gate.look("wa").open)
-        assertEquals(3, a.pass("fb")); assertEquals(900, a.gate.look("fb").seconds)
-        a.gated("ig"); a.gate.spend(840); assertEquals("the minutes are for all chosen apps", 60, a.gate.look("ig").seconds)
-        a.gate.spend(75); assertEquals("each time costs one more", 4, a.gate.look("ig").price); a.pass("ig"); a.gate.spend(900); assertEquals(5, a.gate.look("fb").price)
+        assertEquals(3, a.pass("fb")); a.gate.look("fb").let { assertEquals(900, it.seconds); assertEquals("until 3:15 pm", it.text) }; assertEquals("Open until 3:15 pm", a.gate.line()); assertEquals(at(1, 15, 15).toEpochMilli(), a.gate.ends)
+        a.gated("ig"); later(14); assertEquals("the minutes run by the clock, for all chosen apps", 60, a.gate.look("ig").seconds)
+        later(1); assertEquals("each time costs one more", 4, a.gate.look("ig").price); assertEquals(0L, a.gate.ends); assertEquals("4 questions for 15 minutes", a.gate.line()); a.pass("ig"); later(15); assertEquals(5, a.gate.look("fb").price)
         a.rule("rise", "false"); assertEquals(3, a.gate.look("fb").price); a.rule("rise", "true")
-        a.ask("set", """{"name":"goal.new","value":"150"}"""); repeat(9) { a.pass("fb"); a.gate.spend(900) }; assertEquals("never more than ten", 10, a.gate.look("fb").price)
+        a.ask("set", """{"name":"goal.new","value":"150"}"""); repeat(9) { a.pass("fb"); later(15) }; assertEquals("never more than ten", 10, a.gate.look("fb").price)
         val p = a.study.plan(); assertTrue("these answers count for the day’s sheet", p.freshDone > 60 && p.work > 60); assertEquals("new questions are not counted as old ones too", 0, p.oldDone); a.ask("set", """{"name":"goal.new","value":"15"}""")
-        assertEquals("the sheet is full now", 1, a.pass("fb")); now = at(2, 2, 59); assertEquals(900, a.gate.look("fb").seconds); now = at(2, 3, 1); assertEquals("a new day, a new beginning", 3, a.gate.look("fb").price)
+        assertEquals("the sheet is full now", 1, a.pass("fb")); later(15)
+        now = at(2, 2, 50); assertEquals("ask", a.gate.look("fb").why); a.pass("fb"); now = at(2, 3, 1); assertEquals("a new day does not end bought minutes", 240, a.gate.look("fb").seconds); later(4); assertEquals("a new day, a new beginning", 3, a.gate.look("fb").price)
+        // Nobody gains by turning the clock back.
+        a.rule("minutes", "60"); a.pass("fb"); assertEquals(3600, a.gate.look("fb").seconds); later(-10); assertEquals("ask", a.gate.look("fb").why); later(20); assertEquals(3000, a.gate.look("fb").seconds); later(50)
         a.fill(); assertEquals("a full sheet makes it cheap", 1, a.gate.look("fb").price)
         now = at(3, 9, 0); a.study.pause(1); assertTrue("ill or travelling", a.gate.look("fb").open); a.gate.locked = true; assertEquals("no way round the strong lock", "ask", a.gate.look("fb").why)
     }
@@ -72,8 +76,11 @@ class GateTest {
         assertTrue(a.gate.sos()); assertEquals(300, a.gate.look("fb").seconds); now = now.plusSeconds(301); assertEquals("night", a.gate.look("fb").why)
         assertTrue(a.gate.sos()); assertFalse("two a day", a.gate.sos())
         now = at(2, 10, 0); assertEquals(2, a.gate.sosLeft()); a.rule("games", "true"); assertTrue(a.gate.look("fb").open)
-        a.gate.look("ludo").let { assertEquals("sheet", it.why); assertEquals("Today’s sheet still needs 15 questions.", it.text) }
-        a.fill(); assertTrue(a.gate.look("ludo").open)
+        a.gate.look("ludo").let { assertEquals("sheet", it.why); assertEquals("Today’s sheet still needs 15 questions.", it.text) }; assertEquals("Today’s sheet still needs 15 questions.", a.ask("rules").jsonObject["rest"]!!.jsonPrimitive.content)
+        // Bought minutes do not open a game before the sheet is full.
+        a.rule("gate", "true"); a.pass("fb"); assertTrue(a.gate.look("fb").open); assertEquals("sheet", a.gate.look("ludo").why)
+        a.study.session("today").take(5).forEach { a.study.answer(it.question.id, it.question.answer, null, 5000, "session") }; val p = a.study.plan(); if (p.testNeeded) assertEquals("Today’s sheet still needs ${p.left} questions and the daily test.", a.gate.look("ludo").text) else assertEquals("Today’s sheet still needs ${p.left} questions.", a.gate.look("ludo").text)
+        a.fill(); assertTrue(a.gate.look("ludo").open); assertEquals(JsonNull, a.ask("rules").jsonObject["rest"])
     }
 
     @Test fun milestonesCloseAndGive() {
@@ -87,7 +94,8 @@ class GateTest {
         now = at(2, 15, 0); assertEquals("every day anew", "milestone", a.gate.look("ludo").why); assertEquals(3, a.gate.look("fb").price)
         // Friday the 1st: a milestone for Sundays and Mondays only.
         a.ask("rule", """{"f":"mileDrop","v":1}"""); mile(""""kind":"new","n":3,"turn":"days","days":[7,1],"closes":"all","gives":"free""""); assertEquals("ask", a.gate.look("fb").why)
-        now = at(3, 15, 0); assertEquals("milestone", a.gate.look("fb").why); right(3); assertEquals("half an hour is a gift", 1800, a.gate.look("fb").seconds)
+        now = at(3, 15, 0); assertEquals("milestone", a.gate.look("fb").why); right(3); assertEquals("30 free minutes for you", a.gate.line()); assertEquals(30, a.ask("rules").jsonObject["gift"]!!.jsonPrimitive.int); later(60); assertEquals("half an hour is a gift, and begins with the first app", 1800, a.gate.look("fb").seconds); assertEquals(0, a.ask("rules").jsonObject["gift"]!!.jsonPrimitive.int)
+        later(10); assertEquals(1200, a.gate.look("ludo").seconds); assertEquals(at(3, 16, 30).toEpochMilli(), a.ask("rules").jsonObject["until"]!!.jsonPrimitive.long); later(-10)
         // Once: a whole topic of one subject.
         mile(""""kind":"topic","subject":"bangla","topic":"t0","turn":"daily","closes":"none"""")
         fun aim() = a.ask("rules").jsonObject["aims"]!!.jsonArray.last().jsonObject
@@ -155,7 +163,7 @@ class GateTest {
         fun add(text: String, picture: Int, review: Int) = a.store.db.run("INSERT INTO question(kind, text, options, answer, status, subject, topic, checked, review, reviewed, created, picture) VALUES('mcq', ?, ?, 0, 'VERIFIED', 'bangla', 't', 1, ?, 0, 0, ?)", text, listOf("ক", "খ", "গ", "ঘ").packed(), review, picture)
         add("দীর্ঘ ".repeat(60), 0, 1); add("ছবি?", 1, 1); add("অপেক্ষা?", 0, 0); assertTrue(a.gate.look("fb").open)
         add("ছোট প্রশ্ন?", 0, 1); assertFalse(a.ask("rules").jsonObject["empty"]!!.jsonPrimitive.boolean); assertEquals("ask", a.gate.look("fb").why); assertEquals("3 questions for 15 minutes", a.gate.line())
-        a.gate.sos(); assertEquals("emergency", a.gate.look("fb").text); now = at(1, 15, 6); a.study.pause(2); assertEquals("a pause", a.gate.look("fb").text)
+        a.gate.sos(); assertEquals("until 3:05 pm", a.gate.look("fb").text); assertEquals("Emergency: open until 3:05 pm", a.gate.line()); now = at(1, 15, 6); a.study.pause(2); assertEquals("a pause", a.gate.look("fb").text)
         // Which openings a guard must not miss.
         val fb = GateApp("fb", "Facebook", false); val ludo = GateApp("ludo", "Ludo", true); val noon = LocalTime.of(12, 0); val late = LocalTime.of(23, 30)
         fun guards(r: Rules) = listOf(r.guards(fb, noon), r.guards(ludo, noon), r.guards(fb, late))
@@ -165,7 +173,7 @@ class GateTest {
     }
 
     @Test fun theWeekIsCounted() {
-        val a = phone(); a.gated("fb"); a.rule("gate", "true"); a.pass("fb"); a.gate.no(); a.gate.no(); a.gate.sos(); now = at(2, 12, 0); a.pass("fb"); a.gate.spend(900); a.pass("fb"); a.fill()
+        val a = phone(); a.gated("fb"); a.rule("gate", "true"); a.pass("fb"); a.gate.no(); a.gate.no(); a.gate.sos(); now = at(2, 12, 0); a.pass("fb"); later(15); a.pass("fb"); a.fill()
         val days = a.ask("report").jsonObject["days"]!!.jsonArray.map { it.jsonObject }; assertEquals(7, days.size); fun n(i: Int, k: String) = days[i][k]!!.jsonPrimitive.int
         assertEquals(1, n(5, "bought")); assertEquals(2, n(5, "no")); assertEquals(1, n(5, "sos")); assertEquals(3, n(5, "gate")); assertEquals(15, n(5, "study")); assertEquals(2, n(6, "bought")); assertEquals(7, n(6, "gate")); assertTrue(n(6, "answers") > 7); assertEquals(0, n(4, "answers"))
     }

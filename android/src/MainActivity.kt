@@ -179,7 +179,7 @@ class MainActivity : Activity() {
     private fun state(): String {
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         return listOf("Job Prep ${packageManager.getPackageInfo(packageName, 0).versionName}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.DISPLAY}, WebView ${webViewVersion()}",
-            "Notices: ${mayNotify()}. No battery limit: ${power.isIgnoringBatteryOptimizations(packageName)}. Power saving: ${power.isPowerSaveMode}. Over other apps: ${Settings.canDrawOverlays(this)}. Which app is open: ${Apps.mayLook(this)}. Guard: ${Guard.state(app)}. Strong lock: ${Strong.state(app).let { "there ${it.there}, owner ${it.owner}, on ${it.on}" }}.",
+            "Notices: ${mayNotify()}. No battery limit: ${power.isIgnoringBatteryOptimizations(packageName)}. Power saving: ${power.isPowerSaveMode}. Over other apps: ${Settings.canDrawOverlays(this)}. Which app is open: ${Apps.mayLook(this)}. Over the lock screen: ${fullScreen()}. Guard: ${Guard.state(app)}. Strong lock: ${Strong.state(app).let { "there ${it.there}, owner ${it.owner}, on ${it.on}" }}.",
             Diary.clean(app.api.answer("status", "{}")), Diary.clean(app.api.answer("rules", "{}")), app.diary.last(120)).joinToString("\n\n")
     }
 
@@ -321,6 +321,9 @@ class MainActivity : Activity() {
     }
 
     private fun mayNotify(): Boolean = NotificationManager::class.java.getMethod("areNotificationsEnabled").invoke(getSystemService(Context.NOTIFICATION_SERVICE)) as Boolean
+
+    /** Whether the study alarm may come over the lock screen by itself. Android asks this from version 14 on. */
+    private fun fullScreen(): Boolean = Build.VERSION.SDK_INT < 34 || try { NotificationManager::class.java.getMethod("canUseFullScreenIntent").invoke(getSystemService(Context.NOTIFICATION_SERVICE)) as Boolean } catch (e: Exception) { false }
 
     private fun canPin(): Boolean = try { AppWidgetManager::class.java.getMethod("isRequestPinAppWidgetSupported").invoke(AppWidgetManager.getInstance(this)) as Boolean } catch (e: Exception) { false }
 

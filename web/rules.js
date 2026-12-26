@@ -4,7 +4,8 @@ import { h, btn, act, ask, say, count, when, dateOf, field, list } from './ui.js
 
 const back = to => btn('‹ Back', () => location.hash = to, 'plain back');
 const row = (label, state, to) => btn([h('span.grow', label, h('br'), h('span.small.soft', state)), h('span.soft', { 'aria-hidden': 'true' }, '›')], () => location.hash = to, 'folder tall');
-const clock = t => { const [a, b] = t.split(':').map(Number); return new Date(2020, 0, 1, a, b).toLocaleTimeString('en', { hour: 'numeric', minute: '2-digit' }); };
+const clockOf = d => new Date(d).toLocaleTimeString('en', { hour: 'numeric', minute: '2-digit' });
+const clock = t => { const [a, b] = t.split(':').map(Number); return clockOf(new Date(2020, 0, 1, a, b)); };
 /** The Bangladeshi week, with the numbers Monday 1 to Sunday 7. */
 const DAYS = [[6, 'Sat'], [7, 'Sun'], [1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri']];
 const daysOf = d => d.length === 7 ? 'every day' : DAYS.filter(([n]) => d.includes(n)).map(([, t]) => t).join(', ');
@@ -22,7 +23,7 @@ const daysPicker = (now, use) => h('div.chips.wrap.days', DAYS.map(([n, t]) => b
 /** The rules in one line, for Today and Settings. */
 export function rulesLine(s) {
   const r = s.rules, on = [r.gate && r.apps.length && `${count(s.price, 'question')} for ${r.minutes} minutes`, r.games && r.apps.some(a => a.g) && 'games after the sheet', r.night && r.apps.length && 'closed at night', r.alarm && `alarm ${clock(r.wake)}`, r.strict && 'strict pop-ups', r.fact && 'a mistake on the lock screen'].filter(Boolean);
-  return s.seconds > 0 && r.gate ? `${count(Math.ceil(s.seconds / 60), 'minute')} free` : on.length ? on[0][0].toUpperCase() + on[0].slice(1) + (on.length > 1 ? `, ${on.length - 1} more` : '') : 'Off';
+  return r.gate && s.until ? `Open until ${clockOf(s.until)}` : r.gate && s.gift ? count(s.gift, 'free minute') : on.length ? on[0][0].toUpperCase() + on[0].slice(1) + (on.length > 1 ? `, ${on.length - 1} more` : '') : 'Off';
 }
 
 export async function rules(go, page, id) {
@@ -30,18 +31,19 @@ export async function rules(go, page, id) {
   if (page === 'apps') return apps(again);
   if (page === 'milestone') return milestone(id);
   if (page === 'lock') return lock(again);
-  const [s, g] = await Promise.all([api('rules'), device('guard')]), r = s.rules, some = r.apps.length > 0;
+  const [s, g] = await Promise.all([api('rules'), device('guard')]), r = s.rules, some = r.apps.length > 0, games = r.apps.filter(a => a.g).map(a => a.n);
   const save = (f, v) => act(() => change({ f, v }), again)();
-  const tick = (f, label, text) => h('label.tick', h('input', { type: 'checkbox', checked: r[f], onchange: e => save(f, e.target.checked) }), h('span', label, text && [h('br'), h('span.small.soft', text)]));
+  // It says what it did, so a tap by mistake is noticed.
+  const tick = (f, label, text) => h('label.tick', h('input', { type: 'checkbox', checked: r[f], onchange: e => { const on = e.target.checked; act(async () => { if (!await change({ f, v: on })) say(`${label}: ${on ? 'on' : 'off'}`); }, again)(); } }), h('span', label, text && [h('br'), h('span.small.soft', text)]));
   const pick = (f, all, name) => h('select', { 'aria-label': name, onchange: e => save(f, +e.target.value) }, [...new Set([...all, r[f]])].sort((a, b) => a - b).map(n => h('option', { value: String(n), selected: n === r[f] }, String(n))));
   const time = (f, label) => field(label, h('input', { type: 'time', value: r[f], onchange: e => e.target.value && save(f, e.target.value) }));
-  return [back('today'), h('h1', 'Rules'), s.locked ? h('p.soft', `The strong lock is on until ${when(g?.lock.until ?? 0)}. A harder rule starts at once, an easier one after 24 hours.`) : h('p.soft', !s.on ? 'Your phone helps you to study. Everything is off until you switch it on.' : !r.gate ? 'Your phone helps you to study.' : s.seconds > 0 ? `${count(Math.ceil(s.seconds / 60), 'free minute')} left. After that it costs ${count(s.price, 'question')}.` : `The next opening costs ${count(s.price, 'question')}.`),
+  return [back('today'), h('h1', 'Rules'), s.locked ? h('p.soft', `The strong lock is on until ${when(g?.lock.until ?? 0)}. A harder rule starts at once, an easier one after 24 hours.`) : h('p.soft', !s.on ? 'Your phone helps you to study. Everything is off until you switch it on.' : !r.gate ? 'Your phone helps you to study.' : s.until ? `Your apps are open until ${clockOf(s.until)}. After that it costs ${count(s.price, 'question')}.` : s.gift ? `You have ${count(s.gift, 'free minute')}. They begin when you open an app.` : `The next opening costs ${count(s.price, 'question')}.`),
     g && needs(s, g, again),
     h('h2', 'Apps that take your time'), h('div.card', !some && h('p', 'For example Facebook, Instagram and games. You choose them, and they open only by your rules.'),
-      some ? btn([h('span.grow', list(r.apps.map(a => a.n))), h('span.soft', 'Change')], () => location.hash = 'rules/apps', 'folder first') : btn('Choose apps', () => location.hash = 'rules/apps', 'main wide'),
+      some ? btn([h('span.grow', list(r.apps.map(a => a.n + (a.g ? ' (game)' : '')))), h('span.soft', 'Change')], () => location.hash = 'rules/apps', 'folder first') : btn('Choose apps', () => location.hash = 'rules/apps', 'main wide'),
       some && [tick('gate', 'Questions before they open', !r.gate && 'A few right answers open them for some minutes.'),
-        r.gate && h('div.under', h('p.said', pick('ask', [1, 2, 3, 4, 5, 7, 10], 'How many questions'), ` right ${r.ask === 1 ? 'answer opens' : 'answers open'} them for `, pick('minutes', [5, 10, 15, 20, 30, 45, 60], 'How many minutes'), ' minutes.'), tick('rise', 'The price rises', `${r.ask} questions, then ${r.ask + 1}, then ${r.ask + 2}. When today’s sheet is full, only 1.`), h('p.small.soft', 'Wrong answers and very fast taps do not count. In an emergency you can open an app for 5 minutes, twice a day.'), tried(s, g)),
-        tick('games', 'Games only after today’s sheet', r.apps.some(a => a.g) ? null : 'You have not chosen a game yet.'),
+        r.gate && h('div.under', h('p.said', pick('ask', [1, 2, 3, 4, 5, 7, 10], 'How many questions'), ` right ${r.ask === 1 ? 'answer opens' : 'answers open'} them for `, pick('minutes', [5, 10, 15, 20, 30, 45, 60], 'How many minutes'), ' minutes.'), tick('rise', 'The price rises', `${r.ask} questions, then ${r.ask + 1}, then ${r.ask + 2}. When today’s sheet is full, only 1.`), h('p.small.soft', { style: 'margin-top:8px' }, 'The minutes run by the clock, also when you close the app. Wrong answers and very fast taps do not count. In an emergency you can open an app for 5 minutes, twice a day.'), tried(s, g)),
+        tick('games', 'Games only after today’s sheet', !games.length ? 'You have not chosen a game yet.' : r.games && (s.rest ? `${list(games)} ${games.length === 1 ? 'is' : 'are'} closed now. ${s.rest}` : `${list(games)} may open now, because today’s sheet is full.`)),
         tick('night', 'Closed at night'), r.night && h('div.two.under', time('from', 'From'), time('to', 'To'))]),
     h('h2', 'Milestones'), h('p.small.soft', 'Your own goals. An app can stay closed until one is reached, and reaching it can earn you something.'), s.aims.length > 0 && h('div.lines', s.aims.map(m => aim(m))), h('div.actions', btn('New milestone', () => location.hash = 'rules/milestone/new')),
     h('h2', 'More that helps'), h('div.card', tick('alarm', 'Study alarm', 'It stops after three right answers.'), r.alarm && h('div.under', time('wake', 'Rings at'), daysPicker(r.days, d => d.length ? save('days', d) : say('Choose at least one day.')), onPhone && btn('Try it now', act(async () => { await device('tryAlarm'); say('It rings in a few seconds.'); }))),
@@ -56,7 +58,7 @@ export async function rules(go, page, id) {
 const BACKGROUND = 'Tap “Open App info”, then “Battery usage”. Switch on “Allow background activity” and “Allow auto launch”.';
 
 /** Opens a chosen app the way it is opened every day, and tells afterwards when the questions came the last time. */
-const tried = (s, g) => onPhone && g && !s.empty && [!s.seconds && h('div.actions', btn('Try it now', act(() => device('tryGate')))), g.guard?.last && h('p.small.soft', { style: 'margin-top:8px' }, `The questions last came before ${g.guard.last.n}, ${when(g.guard.last.at)}.`)];
+const tried = (s, g) => onPhone && g && !s.empty && [!s.until && !s.gift && h('div.actions', btn('Try it now', act(() => device('tryGate')))), g.guard?.last && h('p.small.soft', { style: 'margin-top:8px' }, `The questions last came before ${g.guard.last.n}, ${when(g.guard.last.at)}.`)];
 
 /** What the phone must allow first. Without it a rule would only look as if it worked. */
 function needs(s, g, again) {
