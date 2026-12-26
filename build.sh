@@ -35,6 +35,7 @@ sign() {  # NAME: turns out/raw.apk into out/NAME.apk
   zipalign -f -p 4 $OUT/raw.apk $OUT/aligned.apk
   if [ -z "${SIGNING_FILE:-}" ]; then
     SIGNING_FILE=$OUT/try.jks; SIGNING_PASSWORD=trying
+    echo "TRY-OUT KEY: this file cannot update the real app. Set SIGNING_FILE and SIGNING_PASSWORD for that."
     [ -f $SIGNING_FILE ] || keytool -genkeypair -keystore $SIGNING_FILE -storepass trying -alias jobprep -keyalg RSA -keysize 2048 -validity 10000 -dname CN=JobPrep 2>/dev/null
   fi
   SIGNING_PASSWORD=$SIGNING_PASSWORD apksigner sign --ks "$SIGNING_FILE" --ks-pass env:SIGNING_PASSWORD --min-sdk-version 26 --out "$OUT/$1.apk" $OUT/aligned.apk 2>&1 | quiet
