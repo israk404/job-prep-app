@@ -148,6 +148,22 @@ class GateTest {
         assertThrows(Refused::class.java) { a.rule("ask", "0") }; assertThrows(Refused::class.java) { a.rule("from", "\"25:00\"") }; assertThrows(Refused::class.java) { a.rule("days", "[]") }
     }
 
+    @Test fun aDoorTellsWhyItIsOpen() {
+        val a = phone(0); a.gated("fb"); a.gated("ludo", true); a.rule("gate", "true"); assertTrue(a.ask("rules").jsonObject["empty"]!!.jsonPrimitive.boolean)
+        a.gate.look("fb").let { assertTrue(it.open); assertEquals("no question to ask", it.text) }; assertEquals("No approved question yet, so your apps are open", a.gate.line())
+        // Approved, but too long or with a picture: still nothing for the gate.
+        fun add(text: String, picture: Int, review: Int) = a.store.db.run("INSERT INTO question(kind, text, options, answer, status, subject, topic, checked, review, reviewed, created, picture) VALUES('mcq', ?, ?, 0, 'VERIFIED', 'bangla', 't', 1, ?, 0, 0, ?)", text, listOf("ক", "খ", "গ", "ঘ").packed(), review, picture)
+        add("দীর্ঘ ".repeat(60), 0, 1); add("ছবি?", 1, 1); add("অপেক্ষা?", 0, 0); assertTrue(a.gate.look("fb").open)
+        add("ছোট প্রশ্ন?", 0, 1); assertFalse(a.ask("rules").jsonObject["empty"]!!.jsonPrimitive.boolean); assertEquals("ask", a.gate.look("fb").why); assertEquals("3 questions for 15 minutes", a.gate.line())
+        a.gate.sos(); assertEquals("emergency", a.gate.look("fb").text); now = at(1, 15, 6); a.study.pause(2); assertEquals("a pause", a.gate.look("fb").text)
+        // Which openings a guard must not miss.
+        val fb = GateApp("fb", "Facebook", false); val ludo = GateApp("ludo", "Ludo", true); val noon = LocalTime.of(12, 0); val late = LocalTime.of(23, 30)
+        fun guards(r: Rules) = listOf(r.guards(fb, noon), r.guards(ludo, noon), r.guards(fb, late))
+        val aim = Milestone(1, "right", 30, null, null, "daily", emptyList(), "games", "none", 0)
+        assertEquals(listOf(false, false, false), guards(Rules())); assertEquals(listOf(true, true, true), guards(Rules(gate = true))); assertEquals(listOf(false, true, false), guards(Rules(games = true))); assertEquals(listOf(false, false, true), guards(Rules(night = true)))
+        assertEquals(listOf(false, true, false), guards(Rules(milestones = listOf(aim)))); assertEquals(listOf(true, true, true), guards(Rules(milestones = listOf(aim.copy(closes = "all"))))); assertEquals(listOf(false, false, false), guards(Rules(milestones = listOf(aim.copy(closes = "all", done = 1L)))))
+    }
+
     @Test fun theWeekIsCounted() {
         val a = phone(); a.gated("fb"); a.rule("gate", "true"); a.pass("fb"); a.gate.no(); a.gate.no(); a.gate.sos(); now = at(2, 12, 0); a.pass("fb"); a.gate.spend(900); a.pass("fb"); a.fill()
         val days = a.ask("report").jsonObject["days"]!!.jsonArray.map { it.jsonObject }; assertEquals(7, days.size); fun n(i: Int, k: String) = days[i][k]!!.jsonPrimitive.int

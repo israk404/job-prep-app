@@ -7,7 +7,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 
-/** What happens when an app is opened. [why]: null when it may open, else ask, night, sheet or milestone. [seconds]: free time that is left, or null when none is counted. [to]: the screen that helps to open it. */
+/** What happens when an app is opened. [why]: null when it may open, else ask, night, sheet or milestone. [seconds]: free time that is left, or null when none is counted. [text]: what the person reads, or for the report why it is open. [to]: the screen that helps to open it. */
 class Door(val why: String?, val price: Int = 0, val minutes: Int = 0, val seconds: Int? = null, val text: String = "", val to: String = "today") { val open get() = why == null }
 
 /** Adds up how long each app was open, from what Android noted. [day] tells to which day a moment belongs. */
@@ -176,12 +176,12 @@ class Gate(private val store: Store, private val study: Study, private val topic
 
     fun look(id: String): Door {
         val a = rules().apps.firstOrNull { it.id == id } ?: return Door(null)
-        if (day().until > now) return Door(null, seconds = ((day().until - now) / 1000).toInt())
+        if (day().until > now) return Door(null, seconds = ((day().until - now) / 1000).toInt(), text = "emergency")
         // A pause for illness or travel opens everything, but not as a way round the strong lock.
-        if (!locked && study.pausedUntil() != null) return Door(null)
+        if (!locked && study.pausedUntil() != null) return Door(null, text = "a pause")
         val p = study.plan(); settle(p); val r = rules(); val d = day()
         if (r.dark(store.now().atZone(ZoneId.systemDefault()).toLocalTime())) return Door("night", text = "It opens again at ${clock(r.to)}.")
-        if (empty()) return Door(null)
+        if (empty()) return Door(null, text = "no question to ask")
         if (a.game && r.games && !p.complete) return Door("sheet", text = rest(p))
         aims(r, p).firstOrNull { it.counts && !it.reached && (it.of.closes == "all" || it.of.closes == "games" && a.game) }?.let { return Door("milestone", text = "${it.of.title}: ${it.have} of ${it.need} done.", to = it.of.page(p.left > 0)) }
         return if (!r.gate) Door(null) else if (d.left > 0) Door(null, seconds = d.left) else Door("ask", price(r, d, p), r.minutes)
@@ -207,6 +207,7 @@ class Gate(private val store: Store, private val study: Study, private val topic
         val r = rules(); val d = day()
         return when {
             d.until > now -> "Emergency: everything is open for a moment"
+            r.gate && empty() -> "No approved question yet, so your apps are open"
             r.gate && d.left > 0 -> "${amount((d.left + 59) / 60, "minute")} free"
             r.gate -> price(r, d, study.plan()).let { "${amount(it, "question")} for ${amount(r.minutes, "minute")}" }
             else -> "Your rules are on"
@@ -218,7 +219,7 @@ class Gate(private val store: Store, private val study: Study, private val topic
     fun state(): JsonObject {
         val p = study.plan(); settle(p); val r = rules(); val d = day()
         return buildJsonObject {
-            put("rules", r.json()); put("on", r.watches); put("locked", locked); put("seconds", d.left); put("price", price(r, d, p)); put("sos", SOS - d.sos)
+            put("rules", r.json()); put("on", r.watches); put("empty", empty()); put("locked", locked); put("seconds", d.left); put("price", price(r, d, p)); put("sos", SOS - d.sos)
             putJsonArray("aims") { aims(r, p).forEach { a -> add(JsonObject(a.of.json() + mapOf("title" to JsonPrimitive(a.of.title), "have" to JsonPrimitive(minOf(a.have, a.need)), "need" to JsonPrimitive(a.need), "counts" to JsonPrimitive(a.counts), "reached" to JsonPrimitive(a.reached), "to" to JsonPrimitive(a.of.page(p.left > 0))))) } }
             putJsonArray("later") { later().forEach { l -> addJsonObject { put("at", l.at); put("text", tell(r, l.change)) } } }
         }

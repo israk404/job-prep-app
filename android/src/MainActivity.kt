@@ -120,7 +120,9 @@ class MainActivity : Activity() {
         super.onStart()
         app.inFront = true; app.diary.add("app on the screen")
         Nudger.quiet(app)
-        workers.execute { try { app.resume(); Guard.refresh(app) } catch (e: Exception) { app.note(e) } }
+        // A window with questions belongs before other apps, not before this one.
+        Over.close()
+        workers.execute { app.tryEach({ Guard.refresh(app) }, { app.resume() }) }
         if (away && ready && goingTo == null) web.evaluateJavascript("window.phoneBackAgain && phoneBackAgain()", null)
         away = false
     }
@@ -128,7 +130,7 @@ class MainActivity : Activity() {
     override fun onStop() {
         super.onStop()
         app.inFront = false; away = true; app.diary.add("app left")
-        workers.execute { try { Nudger.refresh(app) } catch (e: Exception) { app.note(e) } }
+        workers.execute { Nudger.refresh(app) }
     }
 
     override fun onDestroy() { room(false); web.destroy(); workers.shutdown(); super.onDestroy() }
@@ -158,7 +160,7 @@ class MainActivity : Activity() {
     private fun guard(): JsonObject = lock(Strong.state(app), buildJsonObject {
         put("usage", JsonPrimitive(Apps.mayLook(this@MainActivity))); put("overlay", JsonPrimitive(Settings.canDrawOverlays(this@MainActivity))); put("notices", JsonPrimitive(mayNotify()))
         put("battery", JsonPrimitive((getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)))
-        put("excused", if (app.excused) JsonPrimitive(app.settings.getLong("open.until", 0)) else JsonNull); put("sdk", JsonPrimitive(Build.VERSION.SDK_INT))
+        put("excused", if (app.excused) JsonPrimitive(app.settings.getLong("open.until", 0)) else JsonNull); put("sdk", JsonPrimitive(Build.VERSION.SDK_INT)); put("guard", Guard.state(app))
     })
 
     private fun lock(l: Strong.State, more: JsonObject = JsonObject(emptyMap())) = JsonObject(more + ("lock" to buildJsonObject { put("there", JsonPrimitive(l.there)); put("owner", JsonPrimitive(l.owner)); put("on", JsonPrimitive(l.on)); put("until", JsonPrimitive(l.end)); put("exit", JsonPrimitive(l.exit)); put("tried", JsonPrimitive(l.tried)) }))
@@ -177,8 +179,8 @@ class MainActivity : Activity() {
     private fun state(): String {
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         return listOf("Job Prep ${packageManager.getPackageInfo(packageName, 0).versionName}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.DISPLAY}, WebView ${webViewVersion()}",
-            "Notices: ${mayNotify()}. No battery limit: ${power.isIgnoringBatteryOptimizations(packageName)}. Power saving: ${power.isPowerSaveMode}. Over other apps: ${Settings.canDrawOverlays(this)}. Which app is open: ${Apps.mayLook(this)}. Guard: ${GuardService.current != null}. Strong lock: ${Strong.state(app).let { "there ${it.there}, owner ${it.owner}, on ${it.on}" }}.",
-            Diary.clean(app.api.answer("status", "{}")), app.diary.last(120)).joinToString("\n\n")
+            "Notices: ${mayNotify()}. No battery limit: ${power.isIgnoringBatteryOptimizations(packageName)}. Power saving: ${power.isPowerSaveMode}. Over other apps: ${Settings.canDrawOverlays(this)}. Which app is open: ${Apps.mayLook(this)}. Guard: ${Guard.state(app)}. Strong lock: ${Strong.state(app).let { "there ${it.there}, owner ${it.owner}, on ${it.on}" }}.",
+            Diary.clean(app.api.answer("status", "{}")), Diary.clean(app.api.answer("rules", "{}")), app.diary.last(120)).joinToString("\n\n")
     }
 
     private fun report(title: String, text: String) {
@@ -257,11 +259,19 @@ class MainActivity : Activity() {
                     "apps" -> later(id) { Apps.list(app) }
                     "usage" -> later(id) { Apps.week(app, app.api.gate.rules().apps.map { it.id }.toSet()) ?: JsonNull }
                     "askUsage" -> { page(Settings.ACTION_USAGE_ACCESS_SETTINGS); ok(id, JsonNull) }
+                    "askRun" -> { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))); ok(id, JsonNull) }
+                    "settled" -> { Guard.settled(app, args.contains("run")); ok(id, JsonNull) }
+                    "tryGate" -> later(id) {
+                        // The guard works before the app opens, just as in daily life.
+                        Guard.refresh(app)
+                        val a = app.api.gate.rules().apps.firstOrNull { packageManager.getLaunchIntentForPackage(it.id) != null } ?: throw IllegalStateException("Open one of your chosen apps yourself.")
+                        runOnUiThread { try { startActivity(packageManager.getLaunchIntentForPackage(a.id)) } catch (e: Exception) { app.diary.add("try the gate: $e") } }; JsonPrimitive(a.name)
+                    }
                     "tryAlarm" -> { askForNotices(); StudyAlarm.soon(app, 8_000); ok(id, JsonNull) }
                     "excuseEnds" -> { app.settings.edit().remove("open.until").remove("falls").apply(); ok(id, JsonNull) }
                     "lock" -> later(id) { val l = Strong.ask(app, word(args, "do").orEmpty(), word(args, "days")?.toIntOrNull() ?: 1); Guard.refresh(app); lock(l) }
                     "room" -> if (!args.contains("true")) { room(false); ok(id, JsonNull) } else later(id) { val may = Strong.room(app); if (may) runOnUiThread { room(true) }; JsonPrimitive(may) }
-                    "refresh" -> { workers.execute { try { Nudger.refresh(app) } catch (e: Exception) { app.note(e) } }; ok(id, JsonNull) }
+                    "refresh" -> { workers.execute { Nudger.refresh(app) }; ok(id, JsonNull) }
                     "tick" -> { web.performHapticFeedback(if (args.contains("true")) HapticFeedbackConstants.VIRTUAL_KEY else HapticFeedbackConstants.LONG_PRESS); ok(id, JsonNull) }
                     "helpers" -> ok(id, buildJsonObject { put("notices", JsonPrimitive(mayNotify())); put("battery", JsonPrimitive((getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName))); put("overlay", JsonPrimitive(Settings.canDrawOverlays(this@MainActivity))); put("pin", JsonPrimitive(canPin())) })
                     "askNotices" -> { allowNotices(); ok(id, JsonNull) }

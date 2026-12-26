@@ -28,5 +28,5 @@ public final class Look {
         return "<div style=\"" + s + "\">" + in + "</div>";
     }
     /** Writes what is on the screen now. */
-    public static void save(String name) throws Exception { android.app.Activity a = (android.app.Activity) Sim.top(); Files.write(Paths.get(System.getProperty("looks", "."), "look_" + name + ".html"), ("<!doctype html><meta charset=utf-8><style>*{margin:0}body{font-family:Roboto,'Noto Sans','Noto Sans Bengali',sans-serif;background:" + (Sim.night ? "#171219" : "#fbf6f9") + "}.icon{background:#5b6b8c;border-radius:10px}</style>" + html(a.content, false, false)).getBytes("UTF-8")); }
+    public static void save(String name) throws Exception { View on = Sim.window != null ? ((ViewGroup) Sim.window).getChildAt(0) : ((android.app.Activity) Sim.top()).content; Files.write(Paths.get(System.getProperty("looks", "."), "look_" + name + ".html"), ("<!doctype html><meta charset=utf-8><style>*{margin:0}body{font-family:Roboto,'Noto Sans','Noto Sans Bengali',sans-serif;background:" + (Sim.night ? "#171219" : "#fbf6f9") + "}.icon{background:#5b6b8c;border-radius:10px}</style>" + html(on, false, false)).getBytes("UTF-8")); }
 }

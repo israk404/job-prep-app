@@ -1,6 +1,7 @@
 package com.israk.jobprep
 
 import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -46,8 +47,12 @@ object StudyAlarm {
 
     /** The next regular time. */
     fun plan(app: App, r: Rules) {
-        val at = r.nextWake(LocalDateTime.now())
-        if (at == null) (app.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(ring(app, 72)) else set(app, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), 72)
+        fun after(t: LocalDateTime) = r.nextWake(t)?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
+        val now = LocalDateTime.now(); val at = after(now); val was = app.settings.getLong("alarm.at", 0)
+        // It is due at this moment and has not rung yet. A new plan would take it away.
+        if (was in 1..System.currentTimeMillis() && after(now.minusMinutes(10)) == was) return
+        if (at == null) (app.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(ring(app, 72)) else set(app, at, 72)
+        app.settings.edit().putLong("alarm.at", at ?: 0).apply()
     }
 
     /** Rings once more, apart from the regular times. */
@@ -58,7 +63,7 @@ object StudyAlarm {
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as App
-        if (intent.getBooleanExtra("first", false)) app.settings.edit().remove("alarm.snoozes").remove("alarm.tries").apply()
+        if (intent.getBooleanExtra("first", false)) app.settings.edit().remove("alarm.snoozes").remove("alarm.tries").remove("alarm.at").apply()
         try { Context::class.java.getMethod("startForegroundService", Intent::class.java).invoke(app, Intent(app, AlarmService::class.java)) } catch (e: Exception) { app.diary.add("alarm not allowed: ${e.cause ?: e}") }
         app.background { StudyAlarm.plan(app, app.api.gate.rules()) }
     }
@@ -79,12 +84,15 @@ class AlarmService : Service() {
     private var volume = .2f
     private val awake by lazy { (getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jobprep:alarm").apply { setReferenceCounted(false) } }
     private val shake by lazy { getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator }
-    private val louder = object : Runnable { override fun run() { volume = (volume + .08f).coerceAtMost(1f); try { player?.setVolume(volume, volume) } catch (e: Exception) { }; main.postDelayed(this, 2500) } }
+    private val louder = object : Runnable { override fun run() { if (busy()) return call(); volume = (volume + .08f).coerceAtMost(1f); try { player?.setVolume(volume, volume) } catch (e: Exception) { }; main.postDelayed(this, 2500) } }
     private val nobody = Runnable {
         val n = app.settings.getInt("alarm.tries", 0); app.diary.add("alarm: nobody came"); app.settings.edit().putInt("alarm.tries", if (n < StudyAlarm.TRIES) n + 1 else 0).apply()
         if (n < StudyAlarm.TRIES) StudyAlarm.soon(app, StudyAlarm.PAUSE)
-        end(); AlarmActivity.current?.finish()
+        end(); AlarmAsk.current?.close()
     }
+    private fun busy() = (getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode != AudioManager.MODE_NORMAL
+    /** Somebody calls while it rings: it comes again a little later. */
+    private fun call() { app.diary.add("alarm: a call comes first"); StudyAlarm.soon(app, StudyAlarm.PAUSE); end(); AlarmAsk.current?.close() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -95,12 +103,16 @@ class AlarmService : Service() {
         try { startForeground(NOTICE, b) } catch (e: Exception) { app.diary.add("alarm refused: $e"); stopSelf(); return START_NOT_STICKY }
         if (current === this) return START_NOT_STICKY
         // Nobody wants an alarm in the ear during a call. It comes a little later.
-        if ((getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode != AudioManager.MODE_NORMAL) { StudyAlarm.soon(app, StudyAlarm.PAUSE); stopForeground(true); stopSelf(); return START_NOT_STICKY }
+        if (busy()) { StudyAlarm.soon(app, StudyAlarm.PAUSE); stopForeground(true); stopSelf(); return START_NOT_STICKY }
         current = this; app.diary.add("alarm rings"); awake.acquire(LONGEST + 60_000)
         begin(); main.postDelayed(nobody, LONGEST)
-        if (Settings.canDrawOverlays(this)) try { startActivity(AlarmActivity.intent(this)) } catch (e: Exception) { }
+        // Over the lock screen only the notice brings the page. Otherwise it is shown like the gate.
+        if (Settings.canDrawOverlays(this)) (Over.current?.sheet as? AlarmAsk)?.again() ?: Front.show(app, "alarm", AlarmActivity.intent(this), full = true, stays = true, wanted = { current === this && !app.asking && lit() }) { c, p -> AlarmAsk(app, c, p) }
         return START_NOT_STICKY
     }
+
+    /** The screen is on and not locked. */
+    private fun lit() = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive && !(getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).inKeyguardRestrictedInputMode()
 
     private fun begin() {
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager; val most = audio.getStreamMaxVolume(AudioManager.STREAM_ALARM)
@@ -128,34 +140,32 @@ class AlarmService : Service() {
     override fun onDestroy() { if (current === this) end(); super.onDestroy() }
 }
 
-class AlarmActivity : QuizPage() {
+/** Three questions with the time above them. */
+class AlarmAsk(app: App, c: Context, place: Place) : Quiz(app, c, place) {
     override var round: Round? = null; private set
 
     companion object {
-        /** Open now. When nobody comes, the service closes it, so the screen can go dark again. */
-        var current: AlarmActivity? = null; private set
-        fun intent(c: Context): Intent = Intent(c, AlarmActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+        /** On the screen now. When nobody comes, the service closes it, so the screen can go dark again. */
+        var current: AlarmAsk? = null; private set
     }
 
-    override fun onDestroy() { if (current === this) current = null; super.onDestroy() }
+    init { current = this; load() }
+
+    override fun gone() { if (current === this) current = null; super.gone() }
+    fun close() = place.end()
     /** It rings again while the page is still there from the last time. */
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); if (round?.now != null) next() else load() }
-
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state); current = this; load()
-    }
+    fun again() = if (round?.now != null) next() else load()
 
     private fun load() {
-        @Suppress("DEPRECATION") window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        view.keepScreenOn = true
         worker.execute {
             val r = try { Round(app.api.study, StudyAlarm.NEED, "gate", System.currentTimeMillis()) } catch (e: Exception) { app.note(e); null }
-            runOnUiThread { round = r; if (r == null || r.need == 0) plain() else next() }
+            then { round = r; if (r == null || r.need == 0) plain() else next() }
         }
     }
 
-    @Deprecated("Still the way back works on Android 14 for this kind of app")
-    override fun onBackPressed() { }
-
+    /** The way back does not help while it rings. */
+    override fun back() { if (AlarmService.current == null) place.end() }
     override fun touched() { AlarmService.current?.hush() }
 
     private fun clock() = LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH))
@@ -167,18 +177,34 @@ class AlarmActivity : QuizPage() {
 
     override fun bottom() {
         val left = StudyAlarm.SNOOZES - app.settings.getInt("alarm.snoozes", 0)
-        if (left > 0) add(button("Five more minutes ($left left)", false) { app.settings.edit().putInt("alarm.snoozes", StudyAlarm.SNOOZES - left + 1).apply(); AlarmService.current?.end(); StudyAlarm.soon(app, StudyAlarm.PAUSE); finish() }, 0)
+        if (left > 0) add(button("Five more minutes ($left left)", false) { app.settings.edit().putInt("alarm.snoozes", StudyAlarm.SNOOZES - left + 1).apply(); AlarmService.current?.end(); StudyAlarm.soon(app, StudyAlarm.PAUSE); place.end() }, 0)
     }
 
-    private fun over() { AlarmService.current?.end(); StudyAlarm.forget(app); app.settings.edit().remove("alarm.snoozes").remove("alarm.tries").apply() }
+    private fun off() { AlarmService.current?.end(); StudyAlarm.forget(app); app.settings.edit().remove("alarm.snoozes").remove("alarm.tries").apply() }
 
     /** Without any question the alarm is an ordinary one. */
-    private fun plain() { page.removeAllViews(); add(text(clock(), 40f, R.color.ink, true), 6); space(); add(button("Stop", true) { over(); finish() }, 0) }
+    private fun plain() { page.removeAllViews(); add(text(clock(), 40f, R.color.ink, true), 6); space(); add(button("Stop", true) { off(); place.end() }, 0) }
 
     override fun passed() {
-        over(); round = null; window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); worker.execute { try { Nudger.refresh(app) } catch (e: Exception) { app.note(e) } }
+        off(); round = null; view.keepScreenOn = false; app.background { Nudger.refresh(app) }
         page.removeAllViews()
         add(text("Good. The alarm is off.", 24f, R.color.ink, true), 40); add(text("These answers count for today’s sheet.", 17f, R.color.soft), 8); space()
-        add(button("Go on with today’s sheet", true) { startActivity(Intent(this, MainActivity::class.java).setAction("open.learn/today").putExtra("open", "learn/today").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); finish() }, 0); add(button("Close", false) { finish() }, 10)
+        add(button("Go on with today’s sheet", true) { place.leave(Intent(app, MainActivity::class.java).setAction("open.learn/today").putExtra("open", "learn/today").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }, 0); add(button("Close", false) { place.end() }, 10)
     }
+
+    /** The study page did not come by itself. */
+    override fun stuck() = place.end()
+}
+
+class AlarmActivity : QuizPage() {
+    companion object {
+        fun intent(c: Context): Intent = Intent(c, AlarmActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+    }
+
+    override fun make() = AlarmAsk(app, this, this)
+    override fun onCreate(state: Bundle?) {
+        @Suppress("DEPRECATION") window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        super.onCreate(state)
+    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); (sheet as AlarmAsk).again() }
 }

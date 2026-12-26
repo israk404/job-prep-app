@@ -20,10 +20,14 @@ fun <T> same(what: String, want: T, got: T) = ok("$what${if (want == got) "" els
 fun at(day: Int, h: Int, m: Int): Long = LocalDateTime.of(2027, 1, day, h, m).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
 fun until(t: Long) { Sim.run(t - Sim.now) }
 
+/** What only the memory of the app's process holds. */
+fun forget() { for ((c, f, v) in listOf(Triple(GuardService::class.java, "current", null), Triple(Over::class.java, "current", null), Triple(Front::class.java, "came", 0L))) c.getDeclaredField(f).apply { isAccessible = true; set(null, v) }; Sim.window = null }
+
 /** A new phone with Job Prep on it and some approved questions. */
 fun phone(name: String, questions: Int = 80, day: Int = 5, h: Int = 15): App {
     Sim.dir = File(System.getProperty("run"), name).also { it.deleteRecursively(); it.mkdirs() }; Sim.prefs.clear(); Sim.stack.clear(); Sim.stack.add("launcher"); Sim.events.clear(); Sim.services.clear(); Sim.receivers.clear(); Sim.alarms.clear(); Sim.toasts.clear(); Sim.log.clear(); Sim.notices.clear(); Sim.suspended.clear(); Sim.restrictions.clear(); Sim.noUninstall.clear(); Sim.noStop.clear(); Sim.owner = false; Sim.lockApp = false; Sim.overlay = true; Sim.usage = true; Sim.screen = true; Sim.unlocked = true; Sim.audio = 0
-    Sim.fresh(); Sim.now = at(day, h, 0); GuardService::class.java.getDeclaredField("current").apply { isAccessible = true; set(null, null) }
+    Sim.holdPages = false; Sim.holdHome = false; Sim.frozen = false; Sim.silent = false; Sim.slowPage = 0; Sim.slowNotes = 0; Sim.skew = 0; Sim.held = 0; forget()
+    Sim.fresh(); Sim.now = at(day, h, 0)
     val a = App(); Sim.app = a; a.onCreate(); File(Sim.dir, "com.israk.jobprep/databases").mkdirs()
     val db = a.api.store.db; val subjects = Mix.BCS.keys.toList()
     db.together { repeat(questions) { i -> db.run("INSERT INTO question(kind, text, options, answer, status, subject, topic, checked, review, reviewed, created, explanation) VALUES('mcq', ?, ?, ?, 'VERIFIED', ?, 't', 1, 1, 0, 0, 'কারণ $i')", "প্রশ্ন নম্বর $i কোনটি?", listOf("ঠিক $i", "ভুল ক $i", "ভুল খ $i", "ভুল গ $i").packed(), 0, subjects[i % subjects.size]) } }
@@ -31,7 +35,11 @@ fun phone(name: String, questions: Int = 80, day: Int = 5, h: Int = 15): App {
 }
 fun App.rule(json: String) = api.call("rule", Json.parseToJsonElement(json).jsonObject)
 fun App.choose() { for ((p, n, g) in listOf(Triple(FB, "Facebook", false), Triple(IG, "Instagram", false), Triple(LUDO, "Ludo Star", true))) rule("""{"f":"app","p":"$p","n":"$n","g":$g,"on":true}""") }
-fun gate() = Sim.top() is GateActivity
+fun gate() = Sim.window?.let { (it as Over).sheet is GateAsk } ?: (Sim.top() is GateActivity)
+fun window() = Sim.window as Over?
+/** Android ended the app's process: only what is written down and the alarms are left. */
+fun gone() { GuardService.current?.let(Sim::kill); forget(); Sim.fresh(GuardService::class.java) }
+fun kept(a: App, k: String) = Guard.state(a)[k].let { if (it is JsonObject) it["n"]!!.jsonPrimitive.content + " " + LocalDateTime.ofInstant(Instant.ofEpochMilli(it["at"]!!.jsonPrimitive.long), ZoneId.systemDefault()).toLocalTime().withNano(0) else null }
 /** Reads for some seconds, then answers. */
 fun answer(right: Boolean) { Sim.run(5000); if (!Sim.tap(if (right) "ঠিক" else "ভুল ক")) ok("an answer to tap", false); Sim.run(900) }
 fun pay(): Int { var n = 0; while (gate() && n < 30) { answer(true); n++; Sim.run(300) }; Sim.run(1500); return n }
@@ -100,7 +108,7 @@ fun strong() {
     // The person takes the permission away.
     Sim.usage = false; Sim.run(4 * MIN + 30_000); same("without the permission the lock closes the apps itself", setOf(FB, IG, LUDO), Sim.suspended.toSet()); Sim.open(FB); same("they do not open", "closed by the lock: $FB", Sim.log.last()); Sim.usage = true; Sim.run(150_000); ok("with it they open again", Sim.suspended.isEmpty())
     // The phone stops Job Prep.
-    Sim.kill(GuardService.current!!); GuardService::class.java.getDeclaredField("current").apply { isAccessible = true; set(null, null) }; Sim.fresh(KeepService::class.java); Sim.run(3 * MIN); ok("the lock starts the guard again", GuardService.current != null && Sim.suspended.isEmpty()); Sim.open(FB); Sim.run(1500); ok("and the gate works", gate()); Sim.home(); Sim.run(500)
+    gone(); Sim.run(3 * MIN); ok("the lock starts the guard again", GuardService.current != null && Sim.suspended.isEmpty()); Sim.open(FB); Sim.run(1500); ok("and the gate works", gate()); Sim.home(); Sim.run(500)
     Sim.screenOff(); Sim.run(60 * MIN); Sim.screenOn(); Sim.run(60_000); ok("after an hour in the pocket nothing is closed", Sim.suspended.isEmpty())
     // Job Prep falls down three times.
     repeat(3) { fall.uncaughtException(Thread.currentThread(), RuntimeException("a mistake")) }; ok("after three mistakes everything is open", a.excused); Sim.usage = false; Sim.run(10 * MIN); Sim.open(FB); Sim.run(3000); same("Facebook opens", FB, Sim.top()); ok("and the lock closes nothing", Sim.suspended.isEmpty()); Sim.usage = true; Sim.home()
@@ -127,6 +135,55 @@ fun apps() {
     Strong.ask(a, "start", 1); Sim.start(lock, Intent(lock, com.israk.jobprep.lock.MainActivity::class.java)); Sim.run(200); ok("on: ${Sim.words()[1]}", Sim.sees("On until") && Sim.sees("Switch off (24 hours to wait)")); Sim.home(); Sim.run(200); Strong.ask(a, "exit", 1); Sim.start(lock, Intent(lock, com.israk.jobprep.lock.MainActivity::class.java)); Sim.run(200); ok("leaving: ${Sim.words()[1]}", Sim.sees("It ends") && Sim.sees("Stay locked")); Sim.tap("Stay locked"); ok("stays", Sim.sees("On until"))
 }
 
+/** Some phones hold back every page from the background, without a word. */
+fun held() {
+    println("\nA phone that holds pages back"); val a = phone("held"); Sim.holdPages = true; a.choose(); a.rule("""{"f":"gate","v":true}"""); Guard.refresh(a); Sim.run(1000)
+    Sim.open(FB); Sim.run(1300); ok("the page does not come", !gate() && Sim.held == 1); Sim.run(1500); ok("so a window with the same questions", gate() && window() != null && Sim.top() == FB && Sim.sees("3 questions open it for 15 minutes.") && Sim.sees("Emergency")); ok("the app behind it is silent", Sim.silent)
+    answer(true); answer(false); Sim.tap("Next"); Sim.run(100); answer(true); answer(true); Sim.run(600); ok("paid: the window is gone, ${Sim.toasts}", window() == null && !Sim.silent && "Open for 15 minutes" in Sim.toasts); Sim.run(5000); ok("and stays away", window() == null && Sim.top() == FB); same("the last time is known", "Facebook 15:00:02", kept(a, "last"))
+    Sim.run(15 * MIN); ok("the time is over: now the window comes without waiting", gate() && Sim.sees("Your time is over. 4 questions open it for 15 more minutes.") && Sim.held == 1)
+    Sim.home(); Sim.run(500); ok("the home button takes it away", window() == null); Sim.open(FB); Sim.run(1000); ok("and it is back with Facebook", gate()); Sim.tap("I do not need it now"); Sim.run(600); ok("I do not need it now: home, without a window", Sim.top() == "launcher" && window() == null); Sim.run(5000); ok("nothing follows", window() == null)
+    Sim.open(FB); Sim.run(1000); Sim.back(); Sim.run(600); ok("the back button leads home, too", Sim.top() == "launcher" && window() == null)
+    Sim.open(FB); Sim.run(1000); Sim.audio = 1; Sim.run(500); ok("the phone rings: the window goes at once", window() == null); Sim.run(20_000); ok("and does not come back while it rings", window() == null); Sim.audio = 0; Sim.run(4000); ok("but after the call", gate())
+    Sim.screenOff(); Sim.run(100); ok("the screen goes dark: no window", window() == null); Sim.run(5 * MIN); Sim.screenOn(); Sim.run(1000); ok("with the screen it is back", gate()); Sim.tap("Emergency"); Sim.run(900); ok("the emergency opens it", window() == null && a.api.gate.look(FB).open); Sim.run(4 * MIN); ok("for five minutes", window() == null); Sim.run(70_000); ok("then the window", gate())
+    Sim.open(IG); Sim.run(1200); ok("another chosen app: its own questions", gate() && Sim.sees("Instagram")); Sim.open("com.whatsapp"); Sim.run(900); ok("a free app: no window", window() == null)
+    a.rule("""{"f":"games","v":true}"""); Guard.refresh(a); Sim.open(LUDO); Sim.run(1200); ok("a closed game", gate() && Sim.sees("Games open when today’s sheet is full.")); Sim.tap("Study now"); Sim.run(600); ok("Study now leads into Job Prep, without a window", Sim.log.last() == "Job Prep opens at today" && window() == null)
+    // Not even the home screen comes from the background.
+    Sim.holdHome = true; Sim.open(FB); Sim.run(1200); Sim.tap("I do not need it now"); Sim.run(1500); ok("the window stays as long as Facebook is there", gate() && Sim.top() == FB); Sim.run(800); ok("and says what to do", Sim.sees("Now go to your home screen.")); Sim.home(); Sim.run(500); ok("then it goes", window() == null)
+    // Neither the page nor a window.
+    Sim.holdHome = false; Sim.overlay = true; a.settings.edit().remove("front.held").apply(); Sim.open(FB); Sim.run(100); Sim.overlay = false; Sim.run(30_000); same("nothing comes: the Rules page will tell it", "Facebook", kept(a, "stuck")?.substringBefore(' ')); Guard.settled(a, true); same("until it is settled", null, kept(a, "stuck")); Sim.overlay = true
+    // The guard is gone, and nobody would take the window away.
+    Sim.home(); Sim.run(1000); Sim.open(FB); Sim.run(3000); ok("the window is there", gate()); val g = GuardService.current!!; Sim.fresh(GuardService::class.java); Sim.run(7000); ok("without a guard that looks it goes by itself", window() == null); Sim.kill(g); GuardService::class.java.getDeclaredField("current").apply { isAccessible = true; set(null, null) }; Guard.refresh(a); Sim.run(2000)
+    // The rule is switched off while the window is there.
+    Sim.home(); Sim.run(1000); Sim.open(FB); Sim.run(3000); ok("again", gate()); a.rule("""{"f":"games","v":false}"""); a.rule("""{"f":"gate","v":false}"""); Guard.refresh(a); Sim.run(500); ok("no rule, no window, no guard", window() == null && GuardService.current == null)
+    ok("no trouble: ${Sim.log.filter { !it.startsWith("Job Prep opens") }}", a.lastCrash() == null); println(a.diary.last(200).lines().filter { "Facebook" in it }.take(9).joinToString("\n") { "       $it" })
+
+    println("\nA page that is only slow"); val b = phone("slow"); Sim.slowPage = 2200; b.choose(); b.rule("""{"f":"gate","v":true}"""); Guard.refresh(b); Sim.run(1000); Sim.open(FB); Sim.run(2300); ok("first the window", window() != null && gate()); val q = Sim.words().first { it.startsWith("প্রশ্ন") }; Sim.run(1500); ok("then the page takes its place, with the same question", window() == null && Sim.top() is GateActivity && Sim.sees(q)); ok("and the phone counts as a good one", !Front.held(b)); same("three answers", 3, pay()); same("open", FB, Sim.top())
+}
+
+/** The phone freezes or stops the app, or tells late which app was opened. */
+fun frozen() {
+    println("\nA phone that freezes the app"); val a = phone("frozen"); a.choose(); a.rule("""{"f":"gate","v":true}"""); Guard.refresh(a); Sim.run(200_000); same("nothing to tell", null, kept(a, "late"))
+    Sim.open(FB); Sim.run(1500); ok("it works", gate()); Sim.home(); Sim.run(70_000); Sim.frozen = true; Sim.open(FB); Sim.run(60_000); ok("frozen: nothing can come", !gate()); Sim.frozen = false; Sim.run(1500); ok("let go: now it comes", gate()); same("and it is known", "Facebook 15:04:31", kept(a, "late")); Guard.settled(a, true); same("the person has changed the phone’s settings", null, kept(a, "late")); ok("that is kept", Guard.state(a)["kept"]!!.jsonPrimitive.boolean)
+    Sim.home(); Sim.run(2 * MIN); Sim.screenOff(); Sim.run(60 * MIN); Sim.screenOn(); Sim.run(30_000); Sim.open(FB); Sim.run(1500); ok("after an hour in the pocket all is well", gate() && kept(a, "late") == null); Sim.home(); Sim.run(70_000)
+    Guard.refresh(a); gone(); Sim.run(60_000); Sim.open(IG); Sim.run(3 * MIN); ok("the app was ended: no questions", !gate()); Sim.run(8 * MIN); ok("its alarm starts it again", GuardService.current != null && gate() && Sim.sees("Instagram")); same("what was missed is known", "Instagram", kept(a, "late")?.substringBefore(' ')); ok("and the advice is back", !Guard.state(a)["kept"]!!.jsonPrimitive.boolean); Guard.settled(a, true)
+    Sim.home(); Sim.run(1000); Sim.open(FB); Sim.run(1500); pay(); Sim.run(1000); same("open", FB, Sim.top()); Sim.run(2 * MIN); gone(); Guard.refresh(a); Sim.run(1500); ok("ended and started again while Facebook was open: nothing was missed", kept(a, "late") == null && a.api.gate.look(FB).open); Sim.run(14 * MIN); ok("and its time runs on", gate())
+    a.rule("""{"f":"gate","v":false}"""); Guard.refresh(a); Sim.run(500); Sim.home(); Sim.run(500); Sim.open(FB); Sim.run(30 * MIN); Sim.home(); a.rule("""{"f":"gate","v":true}"""); Guard.refresh(a); Sim.run(1000); same("without a rule nothing is missed", null, kept(a, "late"))
+    for ((late, off) in listOf(4000L to 0L, 900L to -1900L, 2500L to -1900L, 900L to 1900L)) { val b = phone("notes$late$off"); Sim.slowNotes = late; Sim.skew = off; b.choose(); b.rule("""{"f":"gate","v":true}"""); Guard.refresh(b); Sim.run(200_000); Sim.open(FB); Sim.run(late + 2500); ok("told $late ms late, by a clock that is $off ms off", gate()); same("paid", 3, pay()); Sim.run(8000); ok("and it stays open", !gate() && Sim.top() == FB); same("nothing counts as missed", null, kept(b, "late")) }
+    println("\nNothing to ask"); val c = phone("empty", questions = 0); c.choose(); c.rule("""{"f":"gate","v":true}"""); Guard.refresh(c); Sim.run(500); same("the notice says it", "No approved question yet, so your apps are open", Sim.notices[6]); ok("the Rules page, too", c.api.call("rules", JsonObject(emptyMap())).jsonObject["empty"]!!.jsonPrimitive.boolean); Sim.open(FB); Sim.run(2000); ok("and the report: ${c.diary.last(1)}", c.diary.last(1).endsWith("Facebook: open, no question to ask"))
+}
+
+/** Pop-ups and the alarm on a phone that holds pages back. */
+fun windows() {
+    println("\nPop-ups and the alarm as windows"); val a = phone("popwin", h = 10); Sim.holdPages = true; a.api.study.session("today").take(3).forEach { a.api.study.answer(it.question.id, 0, null, 4000, "session") }; Sim.now = at(6, 10, 0); a.api.store.set("pop.on", "1"); a.rule("""{"f":"strict","v":true}"""); Nudger.refresh(a); Sim.run(500)
+    fun pop() = window()?.sheet is PopAsk
+    Sim.open("com.android.chrome"); Sim.run(62 * MIN); ok("a question pops up within the hour, as a window", pop()); val left = a.api.study.popupsLeft(); Sim.tap("In a minute"); Sim.run(2000); ok("closed", window() == null); Sim.run(65_000); ok("and back after a minute", pop()); Sim.audio = 1; Sim.run(600); ok("a call comes first", window() == null); Sim.run(65_000); ok("no pop-up while somebody speaks", window() == null); Sim.audio = 0; Sim.run(62 * MIN); ok("later again", pop())
+    Sim.screenOff(); Sim.run(500); ok("the screen goes dark: gone", window() == null); Sim.screenOn(); Sim.run(65_000); ok("and back", pop()); Sim.run(5000); Sim.tap("ঠিক"); Sim.run(500); same("answered", left - 1, a.api.study.popupsLeft()); Sim.tap("Done"); Sim.run(2 * MIN); ok("then it is quiet for a while", window() == null)
+    val b = phone("alarmwin", h = 9); Sim.holdPages = true; StudyAlarm.soon(b, 8000); Sim.run(11_000); ok("Try it now: the alarm as a window", android.media.MediaPlayer.now != null && window()?.sheet is AlarmAsk && Sim.sees("3 right answers stop the alarm.") && window()!!.sheet.view.lit); Sim.back(); Sim.run(300); ok("the back button does not help", window()?.sheet is AlarmAsk); Sim.home(); Sim.open("com.whatsapp"); Sim.run(2000); ok("another app does not, either", window()?.sheet is AlarmAsk)
+    repeat(3) { answer(true) }; ok("off after three right answers", android.media.MediaPlayer.now == null && Sim.sees("The alarm is off")); Sim.tap("Go on with today"); Sim.run(2500); ok("on to the sheet, without a window", Sim.log.last() == "Job Prep opens at learn/today" && window() == null)
+    StudyAlarm.soon(b, 1000); Sim.run(3500); ok("it rings again, at once as a window", window()?.sheet is AlarmAsk); Sim.audio = 1; Sim.run(3000); ok("a call silences it", android.media.MediaPlayer.now == null && window() == null); Sim.audio = 0; Sim.run(5 * MIN); ok("after the call it rings again", android.media.MediaPlayer.now != null && window()?.sheet is AlarmAsk); repeat(3) { answer(true) }; Sim.tap("Close"); Sim.run(300); ok("off", window() == null && android.media.MediaPlayer.now == null)
+    b.rule("""{"f":"alarm","v":true}"""); Guard.refresh(b); Sim.screenOff(); until(at(6, 6, 0) + 2500); ok("over the lock screen Android itself opens the page", Sim.top() is AlarmActivity && window() == null && Front.held(b)); Sim.screenOn(); repeat(3) { answer(true) }; ok("off", android.media.MediaPlayer.now == null); ok("no trouble", a.lastCrash() == null && b.lastCrash() == null)
+}
+
 /** Pictures of the pages, by day and by night. */
 fun looks() {
     println("\nPictures")
@@ -143,6 +200,7 @@ fun looks() {
 
 fun main() {
     val began = System.nanoTime()
-    for (f in listOf(::theGate, ::closed, ::alarm, ::popups, ::strong, ::restart, ::apps, ::looks)) try { f() } catch (e: Throwable) { failed++; println("  FAIL ${e}"); e.printStackTrace(System.out) }
+    val only = System.getProperty("only").orEmpty().split(",").filter { it.isNotEmpty() }
+    for (f in listOf(::theGate, ::closed, ::alarm, ::popups, ::strong, ::restart, ::apps, ::held, ::frozen, ::windows, ::looks)) if (only.isEmpty() || f.name in only) try { f() } catch (e: Throwable) { failed++; println("  FAIL ${e}"); e.printStackTrace(System.out) }
     println("\n${if (failed == 0) "ALL GOOD" else "$failed FAILED"}, ${(System.nanoTime() - began) / 1_000_000_000} s"); exitProcess(if (failed == 0) 0 else 1)
 }

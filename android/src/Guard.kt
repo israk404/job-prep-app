@@ -1,7 +1,9 @@
 package com.israk.jobprep
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
@@ -10,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
@@ -18,11 +21,19 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
+import com.israk.jobprep.core.GateApp
 import com.israk.jobprep.core.Nudge
 import com.israk.jobprep.core.Rules
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.time.Instant
+import java.time.ZoneId
 
 /** Keeps the rules while other apps are open. All decisions are made in the core's Gate. */
 object Guard {
+    const val LOOK = "com.israk.jobprep.GUARD"
+
     /** Both are needed: to see which app is open, and to come before it. */
     fun may(c: Context) = Apps.mayLook(c) && Settings.canDrawOverlays(c)
 
@@ -31,12 +42,36 @@ object Guard {
 
     /** After a change of the rules, at every start, and after a restart of the phone. Not for the main thread. */
     fun refresh(app: App) {
-        val r = app.api.gate.rules(); val s = GuardService.current
-        StudyAlarm.plan(app, r); Strong.beat(app, r, may(app))
-        if (!r.fact) Fact.end(app)
-        if (!needed(app, r)) s?.finish()
+        val r = app.api.gate.rules(); val s = GuardService.current; val need = needed(app, r)
+        // First the guard itself: what comes after it may fail without harm.
+        if (!need) s?.finish()
         else if (s != null) s.changed(r)
         else try { Context::class.java.getMethod("startForegroundService", Intent::class.java).invoke(app, Intent(app, GuardService::class.java)) } catch (e: Exception) { app.diary.add("guard not allowed now: ${e.cause ?: e}") }
+        again(app, need)
+        StudyAlarm.plan(app, r); Strong.beat(app, r, may(app))
+        if (!r.fact) Fact.end(app)
+    }
+
+    /** Looks after some minutes whether the guard is still there. It does not wake a phone that sleeps, but rings as soon as somebody takes it up. */
+    private fun again(app: App, on: Boolean) {
+        val m = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val ring = PendingIntent.getBroadcast(app, 35, Intent(app, NudgeReceiver::class.java).setAction(LOOK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        if (on) m.set(AlarmManager.RTC, System.currentTimeMillis() + 10 * 60_000L, ring) else m.cancel(ring)
+    }
+
+    // ---- what the screens tell about it ----
+
+    /** An app was opened while the phone had stopped or frozen this app. The person has to allow it to run in the background. */
+    fun late(app: App, name: String, at: Long) = app.settings.edit().putString("guard.late", "$at $name").remove("guard.kept").apply()
+    /** The questions did not come, whatever was tried. */
+    fun stuck(app: App, name: String) = app.settings.edit().putString("gate.stuck", "${System.currentTimeMillis()} $name").apply()
+    /** The person has read about it. [run]: and has allowed this app to run in the background, which no app can look up by itself. */
+    fun settled(app: App, run: Boolean) = app.settings.edit().remove("gate.stuck").apply { if (run) putBoolean("guard.kept", true).remove("guard.late") }.apply()
+
+    fun state(app: App) = buildJsonObject {
+        fun seen(k: String) = put(k.substringAfter('.'), app.settings.getString(k, null)?.let { v -> buildJsonObject { put("at", v.substringBefore(' ').toLong()); put("n", v.substringAfter(' ')) } } ?: JsonNull)
+        put("running", GuardService.current != null); put("maker", Build.MANUFACTURER.orEmpty()); put("kept", app.settings.getBoolean("guard.kept", false)); put("window", Front.held(app))
+        seen("guard.late"); seen("gate.stuck"); seen("gate.last")
     }
 }
 
@@ -45,9 +80,14 @@ class GuardService : Service() {
     companion object {
         @Volatile var current: GuardService? = null; private set
         private const val NOTICE = 6
-        /** How often it looks. */
+        /** How often it looks, and how often while a window stands before another app. */
         private const val STEP = 700L
+        private const val QUICK = 250L
         private const val BEAT = 60_000L
+        /** An opening is noticed this late only when the phone has stopped or frozen this app. */
+        private const val LATE = 10_000L
+        /** After a start it looks back this far, to see what is open now. */
+        private const val BACK = 3 * 3_600_000L
     }
 
     private val app get() = application as App
@@ -60,14 +100,22 @@ class GuardService : Service() {
     // Only used on the guard's own thread.
     private var rules = Rules()
     private var awake = false
-    private var front: String? = null
+    @Volatile private var front: String? = null
+    /** Until when Android's notes about opened apps were read, and the time of the newest one. */
     private var read = 0L
+    private var seen = 0L
+    @Volatile private var looked = 0L
+    /** It has looked at the open app within the last seconds. */
+    val watching get() = SystemClock.elapsedRealtime() - looked < 5000
     /** When the last look was, when the gate is asked again, and when the lock hears from this app again. */
     private var last = 0L; private var again = 0L; private var beat = 0L
     /** Milliseconds of bought time that are not written down yet, and whether they are running. */
     private var used = 0L; private var running = false
     private var told = false; private var over = false
-    private var tries = 0
+    /** This app was opened just now. */
+    private var fresh = false
+    /** How often the questions were sent for in vain, and before which app. */
+    private var tries = 0; private var asked: String? = null
     private var popAt = 0L
     private var shown = ""
 
@@ -79,7 +127,7 @@ class GuardService : Service() {
         override fun run() {
             if (!awake) return
             // Something is wrong: not so often then.
-            val wait = try { step(); if (rules.watches) STEP else 5 * STEP } catch (e: Exception) { app.note(e); 20 * STEP }
+            val wait = try { step(); if (Over.current != null) QUICK else if (rules.watches) STEP else 5 * STEP } catch (e: Exception) { app.note(e); 10 * STEP }
             hand.postDelayed(this, wait)
         }
     }
@@ -94,7 +142,7 @@ class GuardService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try { startForeground(NOTICE, notice("Your rules are on")) } catch (e: Exception) { app.diary.add("guard refused: $e"); stopSelf(); return START_NOT_STICKY }
         if (current !== this) app.diary.add("guard on" + if (intent == null) ", started by Android" else "")
-        current = this
+        if (current !== this) { current = this; hand.post { seen = app.settings.getLong("guard.seen", 0).takeIf { it > 0 } ?: System.currentTimeMillis() } }
         // It ends itself again when Android started it although no rule needs it.
         hand.post { try { rules = app.api.gate.rules(); if ((getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive) wake(); Guard.refresh(app) } catch (e: Exception) { app.note(e) } }
         return START_STICKY
@@ -103,42 +151,74 @@ class GuardService : Service() {
     /** The rules are different now. */
     fun changed(r: Rules) { hand.post { rules = r; again = 0; tell(); if (r.fact && !Fact.there) Fact.show(app) } }
 
+    /** The gate has just opened something. */
+    fun soon() { hand.post { again = 0 } }
+
     /** A strict pop-up was closed without an answer. */
     fun popSoon() { hand.post { popAt = SystemClock.elapsedRealtime() + 60_000 } }
 
-    private fun wake() { if (awake) return; awake = true; front = null; read = System.currentTimeMillis() - 3000; last = SystemClock.elapsedRealtime(); again = 0; beat = 0; hand.removeCallbacks(look); hand.post(look) }
-    private fun sleep() { awake = false; hand.removeCallbacks(look); write(); front = null; if (rules.fact) Fact.show(app) }
+    private fun wake() { if (awake) return; awake = true; front = null; read = 0; last = SystemClock.elapsedRealtime(); again = 0; beat = 0; hand.removeCallbacks(look); hand.post(look) }
+    private fun sleep() { if (awake && rules.watches) keep(System.currentTimeMillis()); awake = false; hand.removeCallbacks(look); write(); front = null; running = false; Over.close(); if (rules.fact) Fact.show(app) }
+    /** Everything until this time was seen. After a restart the guard knows by it what it has missed. */
+    private fun keep(until: Long) = app.settings.edit().putLong("guard.seen", until).apply()
 
     private fun step() {
         val t = SystemClock.elapsedRealtime(); val was = front
-        if (t >= beat) { beat = t + BEAT; Strong.beat(app, rules, Guard.may(app) || !rules.watches) }
+        if (t >= beat) { beat = t + BEAT; Strong.beat(app, rules, Guard.may(app) || !rules.watches); if (rules.watches && read > 0) keep(maxOf(seen, read - 3000)) }
         if (popAt in 1..t) { popAt = 0; Nudger.rang(app, Nudge.POPUP.name) }
-        if (!rules.watches || app.excused) return
+        if (!rules.watches || app.excused) { read = 0; seen = System.currentTimeMillis(); front = null; if (Over.current?.sheet is GateAsk) Over.close(); return }
         see()
         if (running) used += t - last
         last = t
         val a = rules.apps.firstOrNull { it.id == front }
-        if (front != was) { write(); running = false; told = false; over = false; tries = 0; again = 0 } else if (used >= 15_000) write()
+        if (front != was) {
+            write(); running = false; told = false; over = false; fresh = true; again = 0
+            // The questions themselves come to the front as this app.
+            if (front != null && front != packageName && front != asked) tries = 0
+            Over.close()
+        } else if (used >= 15_000) write()
         if (a == null || t < again) return
         // Nobody is sent away from a call.
         if (audio.mode != AudioManager.MODE_NORMAL) { again = t + 3000; return }
+        // The questions are there already.
+        if (app.asking) { again = t + 500; return }
         write()
         val d = app.api.gate.look(a.id); val left = d.seconds
+        if (fresh || running && !d.open) app.diary.add("${a.name}: " + if (d.open) "open" + (left?.let { ", $it s left" } ?: "") + (if (d.text.isEmpty()) "" else ", ${d.text}") else d.why + if (d.price > 0) " ${d.price}" else "")
+        fresh = false
         if (d.open) {
             running = left != null; tries = 0; again = t + if (left == null) 20_000L else minOf(20_000L, left * 1000L)
             if (left != null) { over = true; if (left > 70) told = false else if (!told && left > 5) { told = true; main.post { Toast.makeText(app, if (left > 50) "One minute left" else "$left seconds left", Toast.LENGTH_LONG).show() } } }
             tell()
         } else {
-            running = false; again = t + 2500
-            if (++tries > 4) { if (tries == 5) app.diary.add("the gate does not come up"); again = t + 20_000 } else GateActivity.open(app, a.id, a.name, over, d)
+            running = false; again = t + 3500; asked = a.id
+            if (++tries > 4) { if (tries == 5) { app.diary.add("${a.name}: the questions do not come"); Guard.stuck(app, a.name) }; again = t + 20_000; return }
+            val more = over
+            Front.show(app, a.name, GateActivity.intent(app, a.id, a.name, more, d), full = true, stays = false, wanted = { front == a.id && !app.asking }) { c, p -> GateAsk(app, c, p).apply { read(a.id, a.name, more, d) } }
         }
     }
 
-    /** Which app came to the front last. The time before is read again, because Android notes things with a small delay. */
+    /**
+     * Which app came to the front last. The last seconds are read again every time, because Android notes such things with a delay,
+     * and its own clock for them may be two seconds away from the phone's clock.
+     */
     private fun see() {
-        val now = System.currentTimeMillis(); val all = stats.queryEvents(read - 2000, now + 1000) ?: return; val e = UsageEvents.Event()
-        while (all.getNextEvent(e)) if (e.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) front = e.packageName
-        read = now
+        val now = System.currentTimeMillis(); val e = UsageEvents.Event(); var top = front
+        val all = stats.queryEvents(if (read == 0L) minOf(now - BACK, seen).coerceAtLeast(now - 8 * BACK) else read - 15_000, now + 10_000) ?: return
+        while (all.getNextEvent(e)) when (e.eventType) {
+            UsageEvents.Event.MOVE_TO_FOREGROUND -> { top = e.packageName; if (e.timeStamp > seen) { seen = e.timeStamp; rules.apps.firstOrNull { it.id == e.packageName }?.let { opened(it, seen, now - seen) } } }
+            // The screen went dark, or the phone was switched off. After that an app comes to the front again.
+            16, 26 -> top = null
+        }
+        front = top; read = now; looked = SystemClock.elapsedRealtime()
+    }
+
+    /** One of the chosen apps came to the front. [ago]: so many milliseconds before it was noticed here. */
+    private fun opened(a: GateApp, at: Long, ago: Long) {
+        keep(at)
+        // After it was switched on the phone needs some minutes to start everything.
+        if (ago < LATE || at < System.currentTimeMillis() - SystemClock.elapsedRealtime() + 180_000 || !rules.guards(a, Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalTime())) return
+        app.diary.add("${a.name}: opened ${ago / 1000} s ago while the phone held this app back"); Guard.late(app, a.name, at)
     }
 
     private fun write() { val s = (used / 1000).toInt(); if (s > 0) { used -= s * 1000L; app.api.gate.spend(s) } }
@@ -152,7 +232,8 @@ class GuardService : Service() {
     /** 2 = low importance: visible, without sound. */
     private fun notice(s: String): Notification = Notices.builder(this, "rules", "Your rules", 2).setSmallIcon(R.drawable.ic_notice).setContentTitle(s).setContentIntent(Nudger.open(this, "rules", 61)).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false).build()
 
-    fun finish() { if (current === this) current = null; stopForeground(true); stopSelf() }
+    /** No rule needs it now. */
+    fun finish() { if (current === this) current = null; app.settings.edit().remove("guard.seen").apply(); if (Over.current?.sheet is GateAsk) Over.close(); stopForeground(true); stopSelf() }
 
     override fun onDestroy() {
         app.diary.add("guard off"); if (current === this) current = null

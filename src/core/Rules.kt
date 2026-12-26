@@ -87,6 +87,9 @@ data class Rules(
     /** True while an app can be closed for some reason, so somebody has to look which app is open. */
     val watches get() = apps.isNotEmpty() && (gate || games || night || milestones.any { it.binds && it.done == null })
 
+    /** True when some rule may keep this app closed at that time. */
+    fun guards(a: GateApp, at: LocalTime) = gate || games && a.game || dark(at) || milestones.any { it.done == null && (it.closes == "all" || it.closes == "games" && a.game) }
+
     /** This many minutes after noon. In this order the evening comes before the night. */
     private fun late(s: String) = (minute(s) - 720 + 1440) % 1440
     fun dark(now: LocalTime): Boolean { val t = late(now.toString().take(5)); val a = late(from); val b = late(to); return night && if (a <= b) t in a until b else t >= a || t < b }

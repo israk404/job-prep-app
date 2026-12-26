@@ -54,7 +54,7 @@ object Nudger {
         val s = app.api.nudgeState()
         var again = false
         when (kind) {
-            Nudge.POPUP.name -> if (s.popups > 0 && !s.complete && Settings.canDrawOverlays(app)) { if (free(app)) PopActivity.open(app) else again = true }
+            Nudge.POPUP.name -> if (s.popups > 0 && !s.complete && Settings.canDrawOverlays(app)) { if (free(app)) PopAsk.show(app) { free(app) } else again = true }
             else -> if (!s.kept && !s.paused && Nudges.speaks(s.away)) {
                 val p = app.api.study.plan(); val streak = app.api.lastStreak
                 val left = p.left + if (p.testNeeded && !p.testDone) app.api.study.goals().test else 0
@@ -70,7 +70,7 @@ object Nudger {
         val audio = (app.getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode
         return (app.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive &&
             !(app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).inKeyguardRestrictedInputMode() &&
-            audio == AudioManager.MODE_NORMAL && app.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT && !app.inFront && !app.asking
+            audio == AudioManager.MODE_NORMAL && app.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT && !app.inFront && !app.asking && Over.current == null
     }
 
     private fun notice(app: App, title: String, text: String) {
@@ -85,7 +85,7 @@ object Nudger {
         PendingIntent.getActivity(app, code, Intent(app, MainActivity::class.java).setAction("open.$to").putExtra("open", to).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
     /** After anything that may change the day: the widget, the next alarm and the rules. */
-    fun refresh(app: App) { DayWidget.draw(app); plan(app); Guard.refresh(app) }
+    fun refresh(app: App) = app.tryEach({ Guard.refresh(app) }, { plan(app) }, { DayWidget.draw(app) })
 }
 
 class NudgeReceiver : BroadcastReceiver() {
@@ -96,9 +96,10 @@ class NudgeReceiver : BroadcastReceiver() {
             try {
                 // After a restart of the phone, open work goes on as well.
                 if (intent.action == WorkAlarm.LOOK) { app.diary.add("alarm: " + if (app.resume()) "the work goes on" else "nothing to do yet"); return@Thread }
-                if (intent.action == Nudger.RING) Nudger.rang(app, intent.getStringExtra("kind") ?: "STUDY") else { Nudger.plan(app); app.resume() }
-                Guard.refresh(app)
-                DayWidget.draw(app)
+                // The rules come first, and nothing that fails before or after them may stop them.
+                app.tryEach({ Guard.refresh(app) })
+                if (intent.action == Guard.LOOK) return@Thread
+                app.tryEach({ if (intent.action == Nudger.RING) Nudger.rang(app, intent.getStringExtra("kind") ?: "STUDY") else Nudger.plan(app) }, { if (intent.action != Nudger.RING) app.resume() }, { DayWidget.draw(app) })
             } catch (e: Exception) { app.note(e) } finally { done.finish() }
         }.start()
     }

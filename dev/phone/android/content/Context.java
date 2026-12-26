@@ -16,7 +16,7 @@ public class Context {
     public Object getSystemService(String n) {
         switch (n) {
             case "usagestats": return new android.app.usage.UsageStatsManager(); case "audio": return new android.media.AudioManager(); case "notification": return new android.app.NotificationManager(); case "power": return new android.os.PowerManager();
-            case "alarm": return new android.app.AlarmManager(); case "keyguard": return new android.app.KeyguardManager(); case "device_policy": return new android.app.admin.DevicePolicyManager(); case "appops": return new android.app.AppOpsManager(); case "telecom": return new android.telecom.TelecomManager(); default: return null;
+            case "alarm": return new android.app.AlarmManager(); case "keyguard": return new android.app.KeyguardManager(); case "device_policy": return new android.app.admin.DevicePolicyManager(); case "appops": return new android.app.AppOpsManager(); case "telecom": return new android.telecom.TelecomManager(); case "window": return new sim.Glass(); default: return null;
         }
     }
     public void startActivity(Intent i) { sim.Sim.start(this, i); }

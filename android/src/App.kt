@@ -36,8 +36,10 @@ class App : Application() {
     val diary by lazy { Diary(File(filesDir, "diary.txt")) }
     /** True while the app itself is on the screen. */
     @Volatile var inFront = false
-    /** True while the gate or the alarm asks something. */
-    @Volatile var asking = false
+    /** The gate or the alarm while it asks something. */
+    @Volatile private var askers = emptySet<Any>()
+    val asking get() = askers.isNotEmpty()
+    @Synchronized fun asks(who: Any, on: Boolean) { askers = if (on) askers + who else askers - who }
     /** The questions at the gate that are not finished yet. */
     @Volatile var round: Round? = null
     /** The app closed by itself several times, so for some hours it closes nothing. */
@@ -56,6 +58,9 @@ class App : Application() {
     private val worker = Executors.newSingleThreadExecutor()
     /** Runs something that has no screen. */
     fun background(work: () -> Unit) = worker.execute { try { work() } catch (e: Exception) { note(e) } }
+
+    /** Several things that do not need each other: when one fails, the others are still done. */
+    fun tryEach(vararg work: () -> Unit) = work.forEach { try { it() } catch (e: Exception) { note(e) } }
 
     private fun start(): Api {
         val db = PhoneDb(this)
